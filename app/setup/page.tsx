@@ -26,7 +26,7 @@ export default function SetupPage() {
           </ol>
         </div>
         <Link href="/dashboard" className="primary-button mt-6 w-full">Coba lagi <ArrowRight size={15} /></Link>
-        <p className="mt-4 text-center text-[10px] muted">Tidak perlu membuat akun email atau password.</p>
+        <p className="mt-4 text-center text-xs muted">Tidak perlu membuat akun email atau password.</p>
       </section>
     </main>
   );

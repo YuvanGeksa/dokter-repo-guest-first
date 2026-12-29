@@ -77,7 +77,7 @@ export default function DashboardPage() {
         <div className="hero-orb" />
 
         <div className="relative z-10 max-w-2xl">
-          <span className="inline-flex items-center gap-2 rounded-full border border-indigo-200/15 bg-indigo-200/[.07] px-3 py-1.5 text-[10px] font-medium tracking-wide text-indigo-100/80">
+          <span className="inline-flex items-center gap-2 rounded-full border border-indigo-200/15 bg-indigo-200/[.07] px-3 py-1.5 text-xs font-medium tracking-wide text-indigo-100/80">
             <span className="status-dot" />
             YOUR AI REPOSITORY ENGINEER
           </span>
@@ -105,7 +105,7 @@ export default function DashboardPage() {
         </div>
 
         <div className="hero-floating-card">
-          <div className="flex items-center gap-2 text-[10px] tracking-wider text-white/40">
+          <div className="flex items-center gap-2 text-xs tracking-wider text-white/40">
             <span className="status-dot" />
             AGENT STATUS
           </div>
@@ -114,7 +114,7 @@ export default function DashboardPage() {
             Workspace ready to configure
           </p>
 
-          <p className="mt-1 text-[10px] text-white/35">
+          <p className="mt-1 text-xs text-white/35">
             Connect GitHub and add a provider key to begin
           </p>
         </div>
@@ -173,7 +173,7 @@ export default function DashboardPage() {
               {item.value}
             </p>
 
-            <p className="mt-1 text-[10px] muted">
+            <p className="mt-1 text-xs muted">
               {item.detail}
             </p>
           </section>
@@ -211,7 +211,7 @@ export default function DashboardPage() {
                     {task.title}
                   </p>
 
-                  <p className="mt-1 truncate text-[10px] muted">
+                  <p className="mt-1 truncate text-xs muted">
                     {task.repo} · {task.time}
                   </p>
                 </div>

@@ -41,17 +41,17 @@ export default async function SettingsPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
               <div className="grid size-9 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/[.055]"><Github size={17} /></div>
-              <div className="min-w-0"><p className="text-xs font-medium">GitHub connection</p><p className="mt-1 truncate text-[10px] muted">{github?.login ? `Connected as @${github.login}` : "Not connected · repository access is unavailable"}</p></div>
+              <div className="min-w-0"><p className="text-xs font-medium">GitHub connection</p><p className="mt-1 truncate text-xs muted">{github?.login ? `Connected as @${github.login}` : "Not connected · repository access is unavailable"}</p></div>
             </div>
             <Link href={github?.login ? "/repositories" : "/api/github/connect"} className="secondary-button min-h-9 px-3 text-[11px]">{github?.login ? "Manage connection" : "Connect GitHub"}</Link>
           </div>
         </div>
-        <p className="mt-3 text-[10px] leading-5 muted">The guest session lives in this browser. On a new device, connect the same GitHub account to restore saved workspace data. GitHub reconnect restores the workspace records, not the original Supabase session; disconnecting GitHub removes that recovery link.</p>
+        <p className="mt-3 text-xs leading-5 muted">The guest session lives in this browser. On a new device, connect the same GitHub account to restore saved workspace data. GitHub reconnect restores the workspace records, not the original Supabase session; disconnecting GitHub removes that recovery link.</p>
       </section>
 
       <section className="glass-panel rounded-[26px] p-5 sm:p-6">
         <div className="flex items-start gap-3"><div className="grid size-10 place-items-center rounded-xl bg-emerald-200/10 text-emerald-100"><LockKeyhole size={18}/></div><div><h2 className="text-sm font-semibold">Encrypted credential vault</h2><p className="mt-1 text-xs leading-5 muted">API keys are encrypted on the server using AES-256-GCM before database storage. Plaintext keys are not returned to the browser.</p></div></div>
-        <div className="mt-5 grid gap-3 sm:grid-cols-3">{[{a:"Encryption",b:"AES-256-GCM"},{a:"Endpoint policy",b:"Native provider APIs"},{a:"Model routing",b:"Manual + automatic"}].map(x=><div key={x.a} className="glass-soft rounded-2xl p-3"><p className="text-[10px] muted">{x.a}</p><p className="mt-1 text-xs font-medium">{x.b}</p></div>)}</div>
+        <div className="mt-5 grid gap-3 sm:grid-cols-3">{[{a:"Encryption",b:"AES-256-GCM"},{a:"Endpoint policy",b:"Native provider APIs"},{a:"Model routing",b:"Manual + automatic"}].map(x=><div key={x.a} className="glass-soft rounded-2xl p-3"><p className="text-xs muted">{x.a}</p><p className="mt-1 text-xs font-medium">{x.b}</p></div>)}</div>
       </section>
 
       <div className="space-y-3">{providers.map(p=><ProviderKeyForm key={p.id} provider={p} saved={saved?.find(s=>s.provider===p.id)}/>)}{error&&<p role="alert" className="text-xs text-red-200">Could not load key status. Check that migration 0002 has run.</p>}</div>
