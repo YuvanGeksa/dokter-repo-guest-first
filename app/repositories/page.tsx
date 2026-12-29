@@ -8,7 +8,7 @@ type Entry = { path: string; type: string; sha: string; size?: number };
 type Commit = { sha: string; message: string; author?: string; date?: string };
 
 export default function RepositoriesPage() {
-  const [account, setAccount] = useState<{ login: string; repos: Repo[]; installUrl: string | null; truncated: boolean }>();
+  const [account, setAccount] = useState<{ login: string; repos: Repo[]; installUrl: string | null; truncated: boolean; installationCount: number }>();
   const [repo, setRepo] = useState(""); const [branches, setBranches] = useState<Branch[]>([]); const [sha, setSha] = useState("");
   const [tree, setTree] = useState<Entry[]>([]); const [dir, setDir] = useState(""); const [file, setFile] = useState<{ path: string; content: string }>();
   const [commits, setCommits] = useState<Commit[]>(); const [error, setError] = useState(""); const [busy, setBusy] = useState(true);
@@ -70,6 +70,7 @@ export default function RepositoriesPage() {
       {repo && <button className="secondary-button" onClick={() => { latest.current++; setBusy(false); setError(""); openRepo(""); }}>All repositories</button>}
       {!repo && <a className={account ? "secondary-button" : "primary-button"} href="/api/github/connect">{account ? "Reconnect GitHub" : "Connect GitHub"}</a>}
       {!repo && account?.installUrl && <a className="secondary-button" href={account.installUrl}>Choose repositories</a>}
+      {!repo && account && <button className="secondary-button" onClick={() => call<NonNullable<typeof account>>({ op: "repos" }, setAccount)}>Refresh list</button>}
       {!repo && account && <button className="secondary-button" onClick={() => call({ op: "disconnect" }, () => { setAccount(undefined); openRepo(""); })}>Disconnect</button>}
     </div>
     {notice && <p role="alert" className="text-red-300">{notice}</p>}
@@ -89,7 +90,11 @@ export default function RepositoriesPage() {
           </span>
         </button></li>)}
       </ul>
-      {shown.length === 0 && <p className="muted">{query ? "No repository matches that name." : "No repositories yet. Choose which ones GitHub shares with Dokter Repo."}</p>}
+      {shown.length === 0 && <p className="muted">{query
+        ? "No repository matches that name."
+        : account.installationCount === 0
+          ? "The GitHub App is not installed for this account yet. Choose repositories, install the App, then refresh this list."
+          : "The GitHub App is installed, but it has no repositories shared with this account. Check the App's repository access on GitHub, then refresh this list."}</p>}
     </>}
 
     {repo && <>

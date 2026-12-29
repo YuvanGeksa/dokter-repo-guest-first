@@ -6,7 +6,14 @@ const PER_PAGE = 100;
 const MAX_PAGES = 20;
 
 type InstallationList = { total_count: number; installations: { id: number }[] };
-type RepositoryList = { total_count: number; repositories: { full_name: string }[] };
+export type InstalledRepository = {
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+  description: string | null;
+  language: string | null;
+};
+type RepositoryList = { total_count: number; repositories: InstalledRepository[] };
 
 function pageCount(total: unknown) {
   if (!Number.isSafeInteger(total) || (total as number) < 0) {
@@ -17,6 +24,73 @@ function pageCount(total: unknown) {
     throw new ProviderError("The GitHub installation listing is too large to verify safely. Narrow the app installation to the repositories you need.", 503);
   }
   return pages;
+}
+
+/**
+ * Lists every repository exposed by every GitHub App installation visible to
+ * this user token. Fail closed when any page cannot be retrieved.
+ */
+export async function listInstalledRepositories(token: string): Promise<{
+  installationCount: number;
+  repositories: InstalledRepository[];
+}> {
+  const first = await gh(token, `/user/installations?per_page=${PER_PAGE}&page=1`) as InstallationList;
+  if (!Array.isArray(first?.installations)) {
+    throw new ProviderError("Could not load GitHub App installations. Repository access was denied.", 503);
+  }
+
+  const installations = [...first.installations];
+  const installationPages = pageCount(first.total_count);
+  for (let page = 2; page <= installationPages; page++) {
+    const next = await gh(token, `/user/installations?per_page=${PER_PAGE}&page=${page}`) as InstallationList;
+    if (!Array.isArray(next?.installations)) {
+      throw new ProviderError("Could not load all GitHub App installations. Repository access was denied.", 503);
+    }
+    installations.push(...next.installations);
+  }
+
+  const repositories: InstalledRepository[] = [];
+  const installationIds = installations.map((installation) => {
+    if (!Number.isSafeInteger(installation?.id) || installation.id <= 0) {
+      throw new ProviderError("GitHub returned an invalid installation identifier. Repository access was denied.", 503);
+    }
+    return installation.id;
+  });
+
+  // Bound concurrency to avoid flooding GitHub for users with many installations.
+  for (let offset = 0; offset < installationIds.length; offset += 5) {
+    const batch = installationIds.slice(offset, offset + 5);
+    const results = await Promise.all(batch.map(async (installationId) => {
+      const path = `/user/installations/${installationId}/repositories`;
+      const firstPage = await gh(token, `${path}?per_page=${PER_PAGE}&page=1`) as RepositoryList;
+      if (!Array.isArray(firstPage?.repositories)) {
+        throw new ProviderError("Could not load repositories in a GitHub App installation. Access was denied.", 503);
+      }
+      const items = [...firstPage.repositories];
+      const pages = pageCount(firstPage.total_count);
+      for (let page = 2; page <= pages; page++) {
+        const next = await gh(token, `${path}?per_page=${PER_PAGE}&page=${page}`) as RepositoryList;
+        if (!Array.isArray(next?.repositories)) {
+          throw new ProviderError("Could not load all repositories in a GitHub App installation. Access was denied.", 503);
+        }
+        items.push(...next.repositories);
+      }
+      return items;
+    }));
+    repositories.push(...results.flat());
+  }
+
+  const unique = new Map<string, InstalledRepository>();
+  for (const repository of repositories) {
+    if (typeof repository?.full_name !== "string" || !repository.full_name.includes("/")) {
+      throw new ProviderError("GitHub returned an invalid repository listing. Access was denied.", 503);
+    }
+    unique.set(repository.full_name.toLowerCase(), repository);
+  }
+  return {
+    installationCount: installationIds.length,
+    repositories: [...unique.values()].sort((a, b) => a.full_name.localeCompare(b.full_name)),
+  };
 }
 
 /**

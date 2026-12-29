@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { gh } from "@/lib/github/client";
-import { hasInstalledRepositoryAccess } from "@/lib/github/access";
+import { hasInstalledRepositoryAccess, listInstalledRepositories } from "@/lib/github/access";
 import { validRepositorySlug } from "@/lib/github/validation";
 import { fail, handle } from "@/lib/http/guard";
 
@@ -16,7 +16,6 @@ const schema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("blob"), repo, sha }),
   z.object({ op: z.literal("commits"), repo, sha }),
 ]);
-type Repo = { full_name: string; private: boolean; default_branch: string; description: string | null; language: string | null };
 
 export const POST = handle("github", 60, async (body, { userId, db }) => {
   const parsed = schema.safeParse(body);
@@ -34,13 +33,13 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
   const json = (data: unknown) => NextResponse.json(data);
 
   if (q.op === "repos") {
-    const { installations } = await gh(token, "/user/installations?per_page=30");
-    const pages: { repositories: Repo[]; total_count: number }[] = await Promise.all(
-      installations.map((i: { id: number }) => gh(token, `/user/installations/${i.id}/repositories?per_page=100`)));
+    const { installationCount, repositories } = await listInstalledRepositories(token);
     return json({
-      login: row.login, truncated: pages.some((p) => p.total_count > 100),
+      login: row.login,
+      installationCount,
+      truncated: false,
       installUrl: process.env.GITHUB_APP_SLUG ? `https://github.com/apps/${encodeURIComponent(process.env.GITHUB_APP_SLUG)}/installations/new` : null,
-      repos: pages.flatMap((p) => p.repositories).map((r) => ({ name: r.full_name, private: r.private, branch: r.default_branch, description: r.description, language: r.language })),
+      repos: repositories.map((r) => ({ name: r.full_name, private: r.private, branch: r.default_branch, description: r.description, language: r.language })),
     });
   }
   if (!(await hasInstalledRepositoryAccess(token, q.repo))) return fail("Repository is not included in a GitHub App installation authorized for this account", 403);
