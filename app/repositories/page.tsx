@@ -3,12 +3,13 @@ import { motion, MotionConfig } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
 
 type Repo = { name: string; private: boolean; branch: string; description: string | null; language: string | null };
+type Installation = { id: number; accountLogin: string | null; accountType: string | null; repositorySelection: "all" | "selected" | "unknown"; settingsUrl: string | null; repositoryCount: number; permissions: Record<string, string> };
 type Branch = { name: string; sha: string };
 type Entry = { path: string; type: string; sha: string; size?: number };
 type Commit = { sha: string; message: string; author?: string; date?: string };
 
 export default function RepositoriesPage() {
-  const [account, setAccount] = useState<{ login: string; repos: Repo[]; installUrl: string | null; truncated: boolean; installationCount: number }>();
+  const [account, setAccount] = useState<{ login: string; repos: Repo[]; installUrl: string | null; truncated: boolean; installationCount: number; installations: Installation[] }>();
   const [repo, setRepo] = useState(""); const [branches, setBranches] = useState<Branch[]>([]); const [sha, setSha] = useState("");
   const [tree, setTree] = useState<Entry[]>([]); const [dir, setDir] = useState(""); const [file, setFile] = useState<{ path: string; content: string }>();
   const [commits, setCommits] = useState<Commit[]>(); const [error, setError] = useState(""); const [busy, setBusy] = useState(true);
@@ -69,7 +70,7 @@ export default function RepositoriesPage() {
     <div className="flex flex-wrap gap-2">
       {repo && <button className="secondary-button" onClick={() => { latest.current++; setBusy(false); setError(""); openRepo(""); }}>All repositories</button>}
       {!repo && <a className={account ? "secondary-button" : "primary-button"} href="/api/github/connect">{account ? "Reconnect GitHub" : "Connect GitHub"}</a>}
-      {!repo && account?.installUrl && <a className="secondary-button" href={account.installUrl}>Choose repositories</a>}
+      {!repo && account && account.installations.length === 0 && account.installUrl && <a className="secondary-button" href={account.installUrl}>Install GitHub App</a>}
       {!repo && account && <button className="secondary-button" onClick={() => call<NonNullable<typeof account>>({ op: "repos" }, setAccount)}>Refresh list</button>}
       {!repo && account && <button className="secondary-button" onClick={() => call({ op: "disconnect" }, () => { setAccount(undefined); openRepo(""); })}>Disconnect</button>}
     </div>
@@ -78,6 +79,23 @@ export default function RepositoriesPage() {
     {busy && <p role="status" className="muted motion-safe:animate-pulse">Loading…</p>}
 
     {!account && !busy && <p className="muted">Connect GitHub to see your repositories.</p>}
+
+    {!repo && account && account.installations.length > 0 && <section className="glass-panel space-y-3 rounded-xl p-4">
+      <div>
+        <h2 className="font-medium">GitHub App installations</h2>
+        <p className="muted text-xs">These are the installations visible to {account.login} through the connected GitHub account.</p>
+      </div>
+      <ul className="space-y-3">
+        {account.installations.map((installation) => <li key={installation.id} className="flex flex-wrap items-start justify-between gap-3 border-t border-[var(--edge)] pt-3">
+          <div className="min-w-0">
+            <p className="break-words text-sm font-medium">{installation.accountLogin ?? "Unknown GitHub account"}</p>
+            <p className="muted text-xs">{installation.accountType ?? "Account"} · {installation.repositorySelection === "all" ? "All repositories" : installation.repositorySelection === "selected" ? "Selected repositories" : "Repository selection unknown"} · {installation.repositoryCount} visible repositories</p>
+            {Object.keys(installation.permissions).length > 0 && <p className="muted mt-1 text-xs">Permissions: {Object.entries(installation.permissions).map(([key, value]) => `${key}: ${value}`).join(", ")}</p>}
+          </div>
+          {installation.settingsUrl && <a className="secondary-button shrink-0" href={installation.settingsUrl} target="_blank" rel="noreferrer">Configure on GitHub</a>}
+        </li>)}
+      </ul>
+    </section>}
 
     {!repo && account && <>
       <input type="search" aria-label="Filter repositories" placeholder="Filter by name" value={query} onChange={(e) => setQuery(e.target.value)} className="field" />
@@ -93,8 +111,8 @@ export default function RepositoriesPage() {
       {shown.length === 0 && <p className="muted">{query
         ? "No repository matches that name."
         : account.installationCount === 0
-          ? "The GitHub App is not installed for this account yet. Choose repositories, install the App, then refresh this list."
-          : "The GitHub App is installed, but it has no repositories shared with this account. Check the App's repository access on GitHub, then refresh this list."}</p>}
+          ? "No GitHub App installation is visible to this account yet. Install the App, then refresh this list."
+          : `GitHub found ${account.installationCount} App installation(s), but this connected account can access 0 repositories through them. Review the installation account, repository selection, and permissions above.`}</p>}
     </>}
 
     {repo && <>

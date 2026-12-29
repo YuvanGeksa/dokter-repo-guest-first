@@ -33,10 +33,11 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
   const json = (data: unknown) => NextResponse.json(data);
 
   if (q.op === "repos") {
-    const { installationCount, repositories } = await listInstalledRepositories(token);
+    const { installationCount, installations, repositories } = await listInstalledRepositories(token);
     return json({
       login: row.login,
       installationCount,
+      installations,
       truncated: false,
       installUrl: process.env.GITHUB_APP_SLUG ? `https://github.com/apps/${encodeURIComponent(process.env.GITHUB_APP_SLUG)}/installations/new` : null,
       repos: repositories.map((r) => ({ name: r.full_name, private: r.private, branch: r.default_branch, description: r.description, language: r.language })),

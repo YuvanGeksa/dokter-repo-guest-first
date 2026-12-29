@@ -105,6 +105,55 @@ test("repository listing returns an empty list when no App installation exists",
   const { listInstalledRepositories } = await import("../lib/github/access");
   globalThis.fetch = async () => Response.json({ total_count: 0, installations: [] });
   try {
-    assert.deepEqual(await listInstalledRepositories("token"), { installationCount: 0, repositories: [] });
+    assert.deepEqual(await listInstalledRepositories("token"), { installationCount: 0, installations: [], repositories: [] });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+
+test("repository listing exposes installation details and its real GitHub settings URL", async () => {
+  const { listInstalledRepositories } = await import("../lib/github/access");
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/user/installations") return Response.json({
+      total_count: 1,
+      installations: [{
+        id: 55,
+        account: { login: "YuvanGeksa", type: "User" },
+        target_type: "User",
+        repository_selection: "selected",
+        html_url: "https://github.com/settings/installations/55",
+        permissions: { metadata: "read", contents: "write" },
+      }],
+    });
+    if (url.pathname === "/user/installations/55/repositories") return Response.json({
+      total_count: 1,
+      repositories: [{ full_name: "YuvanGeksa/project", private: true, default_branch: "main", description: null, language: "TypeScript" }],
+    });
+    throw new Error(`Unexpected GitHub endpoint ${url.pathname}`);
+  };
+  try {
+    const result = await listInstalledRepositories("token");
+    assert.equal(result.installations[0].accountLogin, "YuvanGeksa");
+    assert.equal(result.installations[0].repositorySelection, "selected");
+    assert.equal(result.installations[0].repositoryCount, 1);
+    assert.equal(result.installations[0].settingsUrl, "https://github.com/settings/installations/55");
+    assert.deepEqual(result.installations[0].permissions, { metadata: "read", contents: "write" });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("repository listing rejects non-GitHub installation settings URLs", async () => {
+  const { listInstalledRepositories } = await import("../lib/github/access");
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/user/installations") return Response.json({
+      total_count: 1,
+      installations: [{ id: 56, account: { login: "YuvanGeksa" }, html_url: "https://example.com/settings/installations/56" }],
+    });
+    if (url.pathname === "/user/installations/56/repositories") return Response.json({ total_count: 0, repositories: [] });
+    throw new Error(`Unexpected GitHub endpoint ${url.pathname}`);
+  };
+  try {
+    const result = await listInstalledRepositories("token");
+    assert.equal(result.installations[0].settingsUrl, null);
   } finally { globalThis.fetch = originalFetch; }
 });

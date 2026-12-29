@@ -5,7 +5,24 @@ import { gh } from "./client";
 const PER_PAGE = 100;
 const MAX_PAGES = 20;
 
-type InstallationList = { total_count: number; installations: { id: number }[] };
+type AppInstallation = {
+  id: number;
+  account?: { login?: string; type?: string } | null;
+  target_type?: string;
+  repository_selection?: "all" | "selected";
+  html_url?: string;
+  permissions?: Record<string, string>;
+};
+type InstallationList = { total_count: number; installations: AppInstallation[] };
+export type InstalledAppInstallation = {
+  id: number;
+  accountLogin: string | null;
+  accountType: string | null;
+  repositorySelection: "all" | "selected" | "unknown";
+  settingsUrl: string | null;
+  repositoryCount: number;
+  permissions: Record<string, string>;
+};
 export type InstalledRepository = {
   full_name: string;
   private: boolean;
@@ -30,8 +47,21 @@ function pageCount(total: unknown) {
  * Lists every repository exposed by every GitHub App installation visible to
  * this user token. Fail closed when any page cannot be retrieved.
  */
+function trustedInstallationSettingsUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.hostname !== "github.com") return null;
+    if (!/\/(?:organizations\/[^/]+\/)?settings\/installations\/\d+\/?$/.test(url.pathname)) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 export async function listInstalledRepositories(token: string): Promise<{
   installationCount: number;
+  installations: InstalledAppInstallation[];
   repositories: InstalledRepository[];
 }> {
   const first = await gh(token, `/user/installations?per_page=${PER_PAGE}&page=1`) as InstallationList;
@@ -50,6 +80,7 @@ export async function listInstalledRepositories(token: string): Promise<{
   }
 
   const repositories: InstalledRepository[] = [];
+  const repositoriesByInstallation = new Map<number, InstalledRepository[]>();
   const installationIds = installations.map((installation) => {
     if (!Number.isSafeInteger(installation?.id) || installation.id <= 0) {
       throw new ProviderError("GitHub returned an invalid installation identifier. Repository access was denied.", 503);
@@ -75,9 +106,12 @@ export async function listInstalledRepositories(token: string): Promise<{
         }
         items.push(...next.repositories);
       }
-      return items;
+      return { installationId, items };
     }));
-    repositories.push(...results.flat());
+    for (const result of results) {
+      repositoriesByInstallation.set(result.installationId, result.items);
+      repositories.push(...result.items);
+    }
   }
 
   const unique = new Map<string, InstalledRepository>();
@@ -87,8 +121,28 @@ export async function listInstalledRepositories(token: string): Promise<{
     }
     unique.set(repository.full_name.toLowerCase(), repository);
   }
+  const installationDetails: InstalledAppInstallation[] = installations.map((installation) => {
+    const permissions = installation.permissions && typeof installation.permissions === "object"
+      ? Object.fromEntries(Object.entries(installation.permissions).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+      : {};
+    return {
+      id: installation.id,
+      accountLogin: typeof installation.account?.login === "string" ? installation.account.login : null,
+      accountType: typeof installation.account?.type === "string"
+        ? installation.account.type
+        : typeof installation.target_type === "string" ? installation.target_type : null,
+      repositorySelection: installation.repository_selection === "all" || installation.repository_selection === "selected"
+        ? installation.repository_selection
+        : "unknown",
+      settingsUrl: trustedInstallationSettingsUrl(installation.html_url),
+      repositoryCount: repositoriesByInstallation.get(installation.id)?.length ?? 0,
+      permissions,
+    };
+  });
+
   return {
     installationCount: installationIds.length,
+    installations: installationDetails,
     repositories: [...unique.values()].sort((a, b) => a.full_name.localeCompare(b.full_name)),
   };
 }
