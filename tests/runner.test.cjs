@@ -7,3 +7,4 @@ require('./changes.test.ts');
 require('./github-validation.test.ts');
 require('./github-access.test.ts');
 require('./provider-error.test.ts');
+require('./glass.test.ts');

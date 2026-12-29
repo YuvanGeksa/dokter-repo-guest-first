@@ -10,6 +10,9 @@ import {
   UserRound,
   Github,
 } from "lucide-react";
+import { Counter, RepoCount, Sparkline } from "@/components/widgets";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import Link from "next/link";
 
 const stats = [
@@ -51,7 +54,27 @@ const tasks: {
   tone: string;
 }[] = [];
 
-export default function DashboardPage() {
+export const dynamic = "force-dynamic";
+
+/** Read-only history of this user's change proposals. Null means it could not be read. */
+async function proposalHistory() {
+  try {
+    const { data: { user } } = await (await createSupabaseServerClient()).auth.getUser();
+    if (!user) return null;
+    const { data, error } = await createSupabaseAdminClient().from("change_proposals").select("created_at,status").eq("user_id", user.id).order("created_at", { ascending: false }).limit(1000);
+    if (error || !data) return null;
+    const days = Array.from({ length: 14 }, (_, i) => new Date(Date.now() - (13 - i) * 86_400_000).toISOString().slice(0, 10));
+    return {
+      pullRequests: data.length < 1000 ? data.filter((r) => r.status === "pr_opened").length : null,
+      points: days.map((day) => ({ label: `${day} UTC`, value: data.filter((r) => String(r.created_at).startsWith(day)).length })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export default async function DashboardPage() {
+  const history = await proposalHistory();
   return (
     <div className="space-y-6 sm:space-y-7">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -73,7 +96,7 @@ export default function DashboardPage() {
         </Link>
       </div>
 
-      <section className="hero-surface specular relative overflow-hidden rounded-[28px] p-6 sm:p-8">
+      <section data-spot className="hero-surface specular relative overflow-hidden rounded-[28px] p-6 sm:p-8">
         <div className="hero-orb" />
 
         <div className="relative z-10 max-w-2xl">
@@ -159,6 +182,7 @@ export default function DashboardPage() {
         {stats.map((item) => (
           <section
             key={item.label}
+            data-spot
             className="glass-panel rounded-2xl p-4 sm:p-5"
           >
             <div className="flex items-center justify-between">
@@ -169,16 +193,20 @@ export default function DashboardPage() {
               />
             </div>
 
-            <p className="mt-4 text-3xl font-semibold tracking-tight">
-              {item.value}
-            </p>
-
-            <p className="mt-1 text-xs muted">
-              {item.detail}
-            </p>
+            {item.label === "Connected repositories" ? <RepoCount /> : item.label === "Pull requests" && history?.pullRequests != null ? (
+              <><p className="mt-4 text-3xl font-semibold tabular-nums"><Counter value={history.pullRequests} /></p><p className="mt-1 text-xs muted">Opened through Dokter Repo</p></>
+            ) : (
+              <><p className="mt-4 text-3xl font-semibold">{item.value}</p><p className="mt-1 text-xs muted">{item.detail}</p></>
+            )}
           </section>
         ))}
       </div>
+
+      <section data-spot className="glass-panel rounded-[24px] p-5 sm:p-6">
+        <h2 className="section-title">Change proposals</h2>
+        <p className="mt-1 text-xs muted">Prepared by the agent, per day, last 14 days</p>
+        <Sparkline points={history?.points ?? []} name="change proposals" />
+      </section>
 
       <div className="grid gap-4 xl:grid-cols-[1.25fr_.85fr]">
         <section className="glass-panel rounded-[24px] p-5 sm:p-6">

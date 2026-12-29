@@ -72,3 +72,44 @@ body::before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:n
   html[data-glass="low"] .glass { -webkit-backdrop-filter:none; backdrop-filter:none; background:linear-gradient(180deg,rgba(255,255,255,.07),transparent),rgba(27,31,42,.88); }
   html[data-glass="low"] .glass::after { opacity:.35; transition:none; }
 }
+
+/* High: clear optical glass with a defined rim */
+html[data-glass="high"] .glass { border-color:rgba(255,255,255,.3); background:linear-gradient(180deg,rgba(255,255,255,.12),transparent 42%),rgba(14,18,30,.3); -webkit-backdrop-filter:blur(6px) saturate(190%); backdrop-filter:blur(6px) saturate(190%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7), inset 0 0 0 1px rgba(255,255,255,.09), inset 0 -1px 0 rgba(255,255,255,.3), inset 0 12px 16px -12px rgba(255,255,255,.4), inset 0 -10px 16px -10px rgba(0,0,0,.45), inset 3px 0 4px -2px rgba(130,165,255,.45), inset -3px 0 4px -2px rgba(120,240,205,.35), 0 14px 36px rgba(0,0,0,.4); }
+@media (prefers-reduced-transparency:reduce) { html[data-glass] .glass { background:#1b1f2a; -webkit-backdrop-filter:none!important; backdrop-filter:none!important; } }
+.glass-stage { position:relative; height:200px; overflow:hidden; border-radius:18px; background:repeating-linear-gradient(90deg,transparent 0 22px,rgba(255,255,255,.14) 22px 23px),#0d1220; }
+.glass-stage i { position:absolute; }
+.glass-stage .glass { position:absolute; inset:0; margin:auto; width:min(280px,82%); height:108px; border-radius:26px; display:grid; place-content:center; }
+
+/* Navigation rail and drawer */
+.desktop-sidebar { width:248px; z-index:40; transition:width .35s cubic-bezier(.34,1.3,.64,1); }
+html[data-rail] .desktop-sidebar { width:72px; padding-inline:.5rem; }
+html[data-rail] .rail-label { display:none; }
+html[data-rail] .desktop-sidebar [data-tip]:is(:hover,:focus-visible)::after { content:attr(data-tip); position:absolute; left:calc(100% + 16px); white-space:nowrap; padding:6px 10px; border-radius:8px; background:#1b1f2a; border:1px solid rgba(255,255,255,.18); color:#fff; pointer-events:none; }
+.drawer { position:fixed; z-index:50; inset:.5rem auto .5rem .5rem; width:min(280px,82vw); border-radius:18px; padding:.75rem; overflow-y:auto; }
+/* Network pulse */
+.pulse { position:relative; width:7px; height:7px; flex:none; border-radius:99px; background:#8ee6c0; }
+.pulse[data-state="on"]::after { content:""; position:absolute; inset:0; border-radius:inherit; border:1px solid #8ee6c0; animation:pulse 2.4s ease-out infinite; }
+.pulse[data-state="off"] { background:#f0a0a0; }
+.pulse[data-state="wait"] { background:#a9b0c0; }
+@keyframes pulse { from { transform:scale(1); opacity:.8; } to { transform:scale(2.8); opacity:0; } }
+/* Spotlight */
+[data-spot] { position:relative; }
+[data-spot]::after { content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; opacity:0; transition:opacity .25s; background:radial-gradient(260px circle at var(--x,50%) var(--y,50%),rgba(190,205,255,.13),transparent 70%); }
+@media (hover:hover) { [data-spot]:hover::after { opacity:1; } }
+[data-spot]:active::after { opacity:1; }
+/* Sparkline */
+.spark { position:relative; margin-top:2.75rem; touch-action:pan-y; cursor:crosshair; }
+.spark svg { display:block; width:100%; height:88px; }
+.spark-dot { position:absolute; width:9px; height:9px; margin:-4.5px; border-radius:99px; background:#fff; box-shadow:0 0 0 3px rgba(169,184,255,.35); pointer-events:none; }
+.spark-tip { position:absolute; bottom:calc(100% + 6px); white-space:nowrap; padding:4px 10px; border-radius:10px; font-size:12px; pointer-events:none; animation:tip .15s ease-out; }
+@keyframes tip { from { opacity:0; } }
+/* Off-screen: stop looping animation, drop backdrop filters and light layers */
+[data-offscreen]::after, [data-offscreen] *::after { animation-play-state:paused!important; }
+[data-offscreen] .glass { -webkit-backdrop-filter:none!important; backdrop-filter:none!important; }
+[data-spot][data-offscreen]::after { display:none; }
+/* Review fixes: centred rail icons, readable drawer, preview shapes kept behind the glass */
+html[data-rail] .desktop-sidebar :is(a,.nav-link) { justify-content:center; padding-inline:0; }
+html[data-glass] .glass.drawer { background:linear-gradient(180deg,rgba(255,255,255,.08),transparent 40%),#101420; }
+.glass-stage { width:100%; max-width:440px; margin-inline:auto; }
+html[data-rail] .desktop-sidebar .nav-link { width:100%; }
