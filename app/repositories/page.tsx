@@ -1,4 +1,5 @@
 "use client";
+import { motion, MotionConfig } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
 
 type Repo = { name: string; private: boolean; branch: string; description: string | null; language: string | null };
@@ -99,10 +100,10 @@ export default function RepositoriesPage() {
     </>}
     {sha && <section className="glass-panel overflow-hidden rounded-xl">
       <div className="flex border-b border-[var(--edge)]">
-        {["Files", "Commits"].map((tab) => { const on = (tab === "Commits") === Boolean(commits); return <button key={tab} aria-pressed={on} className={`min-h-11 border-b-2 px-4 ${on ? "border-[var(--accent-blue)] font-medium" : "muted border-transparent"}`} onClick={() => {
+        <MotionConfig reducedMotion="user">{["Files", "Commits"].map((tab) => { const on = (tab === "Commits") === Boolean(commits); return <button key={tab} aria-pressed={on} className={`min-h-11 relative isolate flex-1 px-4 ${on ? "font-medium" : "muted"}`} onClick={() => {
           if (tab === "Commits") call<{ commits: Commit[] }>({ op: "commits", repo, sha }, (d) => setCommits(d.commits));
           else { setCommits(undefined); setFile(undefined); }
-        }}>{tab}</button>; })}
+        }}>{on && <motion.span layoutId="repo-tab" className="nav-active absolute inset-1 -z-10 rounded-lg" />}{tab}</button>; })}</MotionConfig>
       </div>
       {commits ? commits.map((c) => <div key={c.sha} className="row"><p className="break-words">{c.message}</p><p className="muted font-mono text-xs">{c.sha.slice(0, 7)}  {c.author}  {c.date?.slice(0, 10)}</p></div>)
       : file ? <><button className="row" onClick={() => setFile(undefined)}>Back to {dir || "root"}</button><p className="muted row font-mono text-xs">{file.path}</p><pre className="max-h-[60vh] overflow-auto p-3 font-mono text-xs leading-5">{file.content}</pre></>
