@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ChangeReview, type Proposal } from "@/components/change-review";
-import { ArrowUpRight, Bot, CheckCircle2, ChevronDown, Circle, GitBranch, LoaderCircle, Plus, Send, Sparkles, TerminalSquare, UserRound } from "lucide-react";
+import { ChangeReview, type Change, type Proposal } from "@/components/change-review";
+import { readAgentEventStream } from "@/lib/agent/stream";
+import { ArrowUpRight, Bot, CheckCircle2, ChevronDown, Circle, GitBranch, LoaderCircle, Plus, Send, ShieldAlert, Sparkles, TerminalSquare, UserRound } from "lucide-react";
 
 type Repo = { name: string; branch: string };
 type Branch = { name: string; sha: string };
 type Message = { id: string; role: "user" | "assistant"; content: string; proposal?: Proposal };
-type ProcessEvent = { id: string; text: string; state: "done" | "active" };
+type ProcessEvent = { id: string; text: string; state: "done" | "active" | "failed" };
 const field = "focus-ring w-full rounded-xl border border-white/10 bg-[#141a2a] px-4 py-3 text-sm";
 
 async function post(url: string, body: object) {
@@ -37,7 +38,10 @@ export default function AgentPage() {
 
   useEffect(() => {
     post("/api/github", { op: "repos" }).then(({ data }) => setRepos(data.repos ?? [])).catch(report);
-    post("/api/ai", { action: "models" }).then(({ data }) => setModels(data.models ?? [])).catch(report);
+    post("/api/ai", { action: "models" }).then(({ data }) => {
+      setModels(data.models ?? []);
+      if (Array.isArray(data.errors) && data.errors.length) setError(`Model discovery: ${data.errors.join("; ")}`);
+    }).catch(report);
   }, []);
 
   useEffect(() => {
@@ -85,33 +89,49 @@ export default function AgentPage() {
       const res = await fetch("/api/agent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, repo, branch, sha: selectedHead.sha, instruction: contextualInstruction }) });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Agent request failed");
       if (!res.body) throw new Error("The agent response stream is unavailable.");
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "", answer = "", proposal: Proposal | undefined, failed = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const lines = (buffer + decoder.decode(value, { stream: true })).split("\n");
-        buffer = lines.pop()!;
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const event = JSON.parse(line);
-          if (event.type === "step") {
-            setEvents((current) => [...current.map((x) => ({ ...x, state: "done" as const })), { id: `event-${++sequence.current}`, text: event.text, state: "active" }]);
-          } else if (event.type === "changes") {
-            const data = JSON.parse(event.text);
-            proposal = { proposalId: data.proposalId, repo, branch, changes: data.changes };
-          } else if (event.type === "answer") answer = event.text;
-          else if (event.type === "error") failed = event.text;
+      let answer = "", proposal: Proposal | undefined, failed = "";
+      await readAgentEventStream(res.body, (event) => {
+        if (event.type === "step") {
+          setEvents((current) => {
+            if (event.state === "active") {
+              return [...current.map((item) => item.state === "active" ? { ...item, state: "done" as const } : item), {
+                id: `event-${++sequence.current}`, text: event.text, state: "active" as const,
+              }];
+            }
+            const index = current.findLastIndex((item) => item.state === "active");
+            if (index < 0) return [...current, { id: `event-${++sequence.current}`, text: event.text, state: event.state ?? "done" }];
+            return current.map((item, itemIndex) => itemIndex === index
+              ? { ...item, text: event.text, state: event.state ?? "done" }
+              : item);
+          });
+        } else if (event.type === "changes") {
+          let data: unknown;
+          try { data = JSON.parse(event.text); }
+          catch { throw new Error("The agent returned an invalid change proposal event."); }
+          if (!data || typeof data !== "object") throw new Error("The agent returned an empty change proposal.");
+          const item = data as { proposalId?: unknown; changes?: unknown };
+          if (typeof item.proposalId !== "string" || !Array.isArray(item.changes)) throw new Error("The agent returned an incomplete change proposal.");
+          const validChanges = item.changes.every((change) => change && typeof change === "object" &&
+            typeof (change as Change).path === "string" &&
+            (typeof (change as Change).before === "string" || (change as Change).before === null) &&
+            (typeof (change as Change).after === "string" || (change as Change).after === null));
+          if (!validChanges) throw new Error("The agent returned malformed file changes.");
+          proposal = { proposalId: item.proposalId, repo, branch, changes: item.changes as Change[] };
+        } else if (event.type === "answer") {
+          answer = event.text;
+        } else if (event.type === "error") {
+          failed = event.text || "The agent reported an unspecified error.";
         }
-      }
-      setEvents((current) => current.map((x) => ({ ...x, state: "done" })));
+      });
       if (failed) throw new Error(failed);
-      if (!answer) throw new Error("The connection ended before the agent returned an answer.");
+      if (!answer.trim()) throw new Error("The connection ended before the agent returned a final answer. The stream may have been interrupted.");
+      setEvents((current) => current.map((item) => item.state === "active" ? { ...item, state: "done" } : item));
       setMessages((current) => [...current, { id: `assistant-${++sequence.current}`, role: "assistant", content: answer, proposal }]);
     } catch (e) {
+      const detail = e instanceof Error ? e.message : "Unexpected agent error";
       report(e);
-      setMessages((current) => [...current, { id: `assistant-${++sequence.current}`, role: "assistant", content: "Run ini belum selesai. Periksa detail error di bawah, lalu coba lagi setelah memperbaiki koneksi atau konfigurasi." }]);
+      setEvents((current) => current.map((item) => item.state === "active" ? { ...item, state: "failed" } : item));
+      setMessages((current) => [...current, { id: `assistant-${++sequence.current}`, role: "assistant", content: `Agent gagal: ${detail}` }]);
     } finally {
       setBusy(false);
     }
@@ -168,7 +188,7 @@ export default function AgentPage() {
 
       {events.length > 0 && <div className="border-t border-[var(--edge)] px-4 py-3 sm:px-5">
         <button type="button" onClick={() => setShowDetails((v) => !v)} aria-expanded={showDetails} className="flex w-full items-center justify-between text-xs font-medium"><span className="flex items-center gap-2"><TerminalSquare size={14}/> Developer activity <span className="muted font-normal">({events.length} events)</span></span><ChevronDown size={14} className={`transition-transform ${showDetails ? "rotate-180" : ""}`}/></button>
-        {showDetails && <ol className="mt-3 max-h-44 space-y-2 overflow-y-auto">{events.map((event) => <li key={event.id} className="flex items-start gap-2 text-xs"><span className="mt-0.5 shrink-0">{event.state === "done" ? <CheckCircle2 size={13} className="text-emerald-200"/> : <Circle size={13} className="animate-pulse text-indigo-200"/>}</span><code className="min-w-0 break-all text-white/60">{event.text}</code></li>)}</ol>}
+        {showDetails && <ol className="mt-3 max-h-44 space-y-2 overflow-y-auto">{events.map((event) => <li key={event.id} className="flex items-start gap-2 text-xs"><span className="mt-0.5 shrink-0">{event.state === "done" ? <CheckCircle2 size={13} className="text-emerald-200"/> : event.state === "failed" ? <ShieldAlert size={13} className="text-red-200"/> : <Circle size={13} className="animate-pulse text-indigo-200"/>}</span><code className="min-w-0 break-all text-white/60">{event.text}</code></li>)}</ol>}
       </div>}
 
       <form onSubmit={send} className="border-t border-[var(--edge)] p-3 sm:p-4">

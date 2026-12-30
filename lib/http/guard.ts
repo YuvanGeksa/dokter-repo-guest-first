@@ -2,7 +2,7 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { ProviderError } from "@/lib/ai/providers/http";
+import { ProviderError, describeProviderError } from "@/lib/ai/providers/http";
 import { sameOrigin } from "./same-origin";
 
 export const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
@@ -20,7 +20,7 @@ export function handle(bucket: string, max: number, run: (body: unknown, ctx: Ct
       if (!allowed) return fail("Too many attempts. Wait a minute.", 429);
       return await run(await req.json().catch(() => null), { userId: user.id, db });
     } catch (error) {
-      if (error instanceof ProviderError) return fail(error.message, error.status);
+      if (error instanceof ProviderError) return fail(describeProviderError(error), error.status);
       console.error("Request failed", (error as { message?: string }).message);
       return fail("Request failed. Check server settings and migrations.", 500);
     }

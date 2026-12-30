@@ -6,6 +6,7 @@ import {
   RepositoryKpis,
   type RepositoryActivityWeek,
 } from "@/components/repository-analytics";
+import { snapshotAccountRepositories } from "@/lib/github/repository-activity";
 
 type Repo = { name: string; private: boolean; branch: string; description: string | null; language: string | null; pushedAt: string | null };
 type Installation = { id: number; accountLogin: string | null; accountType: string | null; repositorySelection: "all" | "selected" | "unknown"; settingsUrl: string | null; repositoryCount: number; permissions: Record<string, string> };
@@ -58,23 +59,20 @@ export default function RepositoriesPage() {
   }, []);
 
   useEffect(() => {
-    if (!account) {
-      setActivity({});
-      setActivityLoading(false);
-      return;
-    }
-
+    // Capture a standalone typed repository snapshot for this effect run. The
+    // async closure never re-reads optional account state after it has started.
+    const repositorySnapshot = snapshotAccountRepositories(account) ?? [];
     const controller = new AbortController();
     let current = true;
     setActivity({});
-    setActivityLoading(account.repos.length > 0);
+    setActivityLoading(repositorySnapshot.length > 0);
 
     async function loadActivity() {
       try {
         // Chunk large workspaces to keep request bodies bounded. Each server
         // request fetches weekly GitHub statistics with bounded concurrency.
-        for (let offset = 0; offset < account.repos.length; offset += 100) {
-          const repositories = account.repos.slice(offset, offset + 100).map((item) => item.name);
+        for (let offset = 0; offset < repositorySnapshot.length; offset += 100) {
+          const repositories = repositorySnapshot.slice(offset, offset + 100).map((item) => item.name);
           const response = await fetch("/api/github", {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -97,7 +95,8 @@ export default function RepositoriesPage() {
       }
     }
 
-    if (account.repos.length > 0) void loadActivity();
+    if (repositorySnapshot.length > 0) void loadActivity();
+    else setActivityLoading(false);
     return () => {
       current = false;
       controller.abort();

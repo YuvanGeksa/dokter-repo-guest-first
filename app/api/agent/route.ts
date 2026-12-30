@@ -3,9 +3,9 @@ import { z } from "zod";
 import { runAgent } from "@/lib/agent/run";
 import type { RepoContext } from "@/lib/agent/tools";
 import { canonicalizeChanges, hashCanonicalChanges } from "@/lib/agent/proposals";
-import { ProviderError } from "@/lib/ai/providers/http";
+import { ProviderError, describeProviderError } from "@/lib/ai/providers/http";
 import { adapters, isUsable, toolCapable, type Usable } from "@/lib/ai/providers/registry";
-import { routeAuto } from "@/lib/ai/router";
+import { listToolModels, routeAuto } from "@/lib/ai/router";
 import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { gh } from "@/lib/github/client";
@@ -39,7 +39,13 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
 
   const [provider, ...rest] = model.split(":");
   const id = rest.join(":");
-  if (model !== "auto" && (!isUsable(provider) || !toolCapable[provider].test(id) || !keys[provider])) return fail("That model is not available for your saved keys", 400);
+  if (model !== "auto" && (!isUsable(provider) || !toolCapable[provider].test(id))) return fail("That model is not in the tool-capable registry.", 400);
+  const explicitKey = model !== "auto" && isUsable(provider) ? keys[provider] : undefined;
+  if (model !== "auto" && isUsable(provider) && !explicitKey) return fail(`No ${provider} API key is saved. Add it in Settings first.`, 400);
+  if (model !== "auto" && isUsable(provider) && explicitKey) {
+    const available = await listToolModels(provider, explicitKey);
+    if (!available.includes(id)) return fail(`The selected ${provider} model is not currently compatible with repository tools. Refresh the model list and choose another model.`, 404);
+  }
 
   // Repository visibility alone is not authorization; require App installation scope.
   if (!(await hasInstalledRepositoryAccess(token, repo))) return fail("Repository is not included in a GitHub App installation authorized for this account", 403);
@@ -51,13 +57,13 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (type: "step" | "changes" | "answer" | "error", text: string) => {
-        try { controller.enqueue(encoder.encode(JSON.stringify({ type, text }) + "\n")); } catch { /* client left */ }
+      const send = (type: "step" | "changes" | "answer" | "error", text: string, state?: "active" | "done" | "failed") => {
+        try { controller.enqueue(encoder.encode(JSON.stringify({ type, text, ...(state ? { state } : {}) }) + "\n")); } catch { /* client left */ }
       };
       const run = async (p: Usable, m: string, key: string) => {
         send("step", `Using ${p}: ${m}`);
         const ctx: RepoContext = { token, repo, branch, sha };
-        const answer = await runAgent({ adapter: adapters[p], model: m, key, ctx, instruction, onStep: (t) => send("step", t) });
+        const answer = await runAgent({ adapter: adapters[p], model: m, key, ctx, instruction, onStep: (t, state) => send("step", t, state) });
         if (ctx.changes?.size) {
           const changes = canonicalizeChanges([...ctx.changes].map(([path, change]) => ({ path, ...change })));
           const diffHash = hashCanonicalChanges(changes);
@@ -72,10 +78,17 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
         send("answer", answer);
       };
       try {
-        await (model === "auto" ? routeAuto(keys, run) : run(provider as Usable, id, keys[provider as Usable]!));
+        if (model === "auto") {
+          await routeAuto(keys, run);
+        } else {
+          const selectedProvider = provider as Usable;
+          const selectedKey = keys[selectedProvider];
+          if (!selectedKey) throw new ProviderError(`No ${selectedProvider} API key is saved. Add it in Settings first.`, 400, false, { provider: selectedProvider, model: id });
+          await run(selectedProvider, id, selectedKey);
+        }
       } catch (error) {
-        if (!(error instanceof ProviderError)) console.error("Agent failed", (error as Error).message);
-        send("error", error instanceof ProviderError ? error.message : "The agent failed. Check the server logs.");
+        if (!(error instanceof ProviderError)) console.error("Agent failed with an unexpected error type.");
+        send("error", describeProviderError(error));
       }
       try { controller.close(); } catch { /* already closed */ }
     },

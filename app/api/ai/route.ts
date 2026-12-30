@@ -23,10 +23,14 @@ export const POST = handle("ai", 20, async (body, { userId, db }) => {
 
   if (parsed.data.action === "models") {
     const saved = priority.filter((p) => keys[p]);
-    const lists = await Promise.allSettled(saved.map(async (p) => (await listToolModels(p, keys[p]!)).map((m) => `${p}:${m}`)));
+    const lists = await Promise.allSettled(saved.map(async (p) => {
+      const key = keys[p];
+      if (!key) return [];
+      return (await listToolModels(p, key)).map((m) => `${p}:${m}`);
+    }));
     return NextResponse.json({
       models: lists.flatMap((l) => (l.status === "fulfilled" ? l.value : [])),
-      errors: saved.filter((_, i) => lists[i].status === "rejected").map((p) => `Could not list ${p} models.`),
+      errors: saved.flatMap((p, i) => lists[i].status === "rejected" ? [`${p}: ${lists[i].reason instanceof Error ? lists[i].reason.message : "Model discovery failed."}`] : []),
     });
   }
 
@@ -34,11 +38,11 @@ export const POST = handle("ai", 20, async (body, { userId, db }) => {
   const run = async (provider: Usable, id: string, key: string) => {
     const messages: AgentMessage[] = [{ role: "user", content: probe ? `${prompt}\n\nCall get_current_time before answering.` : prompt }];
     const tools = probe ? [clock] : undefined;
-    let res = await adapters[provider].generate({ model: id, messages, tools }, key);
+    let res = await adapters[provider].generate({ model: id, messages, tools, toolChoice: probe ? "required" : "auto" }, key);
     const toolsUsed = res.toolCalls.map((c) => c.name);
     if (toolsUsed.length) {
       messages.push({ role: "assistant", content: res.content, replay: res.replay },
-        ...res.toolCalls.map((c) => ({ role: "tool" as const, content: new Date().toISOString(), toolCallId: c.id, toolName: c.name })));
+        ...res.toolCalls.map((c) => ({ role: "tool" as const, content: c.name === "get_current_time" ? new Date().toISOString() : `Error: unexpected function ${c.name}`, toolCallId: c.id, toolName: c.name })));
       res = await adapters[provider].generate({ model: id, messages, tools }, key);
     }
     return NextResponse.json({ provider, model: id, content: res.content, toolsUsed });
@@ -48,5 +52,8 @@ export const POST = handle("ai", 20, async (body, { userId, db }) => {
   const id = rest.join(":");
   if (!isUsable(provider) || !toolCapable[provider].test(id)) return fail("This model is not in the tool-capable registry", 400);
   const key = keys[provider];
-  return key ? run(provider, id, key) : fail("No key saved for this provider", 400);
+  if (!key) return fail(`No ${provider} API key is saved. Add it in Settings first.`, 400);
+  const available = await listToolModels(provider, key);
+  if (!available.includes(id)) return fail(`The selected ${provider} model is not currently available with function calling. Refresh the model list and choose another model.`, 404);
+  return run(provider, id, key);
 });

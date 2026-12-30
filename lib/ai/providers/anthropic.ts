@@ -34,10 +34,10 @@ function toMessages(messages: AgentMessage[]) {
 
 export const anthropic: AIProviderAdapter = {
   async listModels(key) {
-    const data = await providerFetch(`${base}/models?limit=1000`, { headers: headers(key) });
+    const data = await providerFetch(`${base}/models?limit=1000`, { headers: headers(key) }, { provider: "anthropic" });
     return (data.data ?? []).map((model: { id: string }) => model.id).filter((id: unknown): id is string => typeof id === "string");
   },
-  async generate({ model, system, messages, tools }, key) {
+  async generate({ model, system, messages, tools, toolChoice }, key) {
     const data = await providerFetch(`${base}/messages`, {
       method: "POST",
       headers: headers(key),
@@ -51,8 +51,9 @@ export const anthropic: AIProviderAdapter = {
           description: tool.description,
           input_schema: tool.parameters ?? { type: "object", properties: {} },
         })),
+        tool_choice: tools?.length && toolChoice === "required" ? { type: "any" } : undefined,
       }),
-    });
+    }, { provider: "anthropic", model });
     const blocks = (data.content ?? []) as ContentBlock[];
     return {
       content: blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text).join("\n"),

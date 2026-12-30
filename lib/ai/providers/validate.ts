@@ -1,18 +1,23 @@
 import "server-only";
 import type { ProviderId } from "./types";
 
-const endpoints: Record<ProviderId, (k: string) => [string, Record<string, string>]> = {
-  gemini: (k) => ["https://generativelanguage.googleapis.com/v1beta/models", { "x-goog-api-key": k }],
-  openai: (k) => ["https://api.openai.com/v1/models", { authorization: `Bearer ${k}` }],
-  anthropic: (k) => ["https://api.anthropic.com/v1/models", { "x-api-key": k, "anthropic-version": "2023-06-01" }],
-  deepseek: (k) => ["https://api.deepseek.com/models", { authorization: `Bearer ${k}` }],
+const endpoints: Record<ProviderId, (key: string) => [string, Record<string, string>]> = {
+  gemini: (key) => ["https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", { "x-goog-api-key": key }],
+  openai: (key) => ["https://api.openai.com/v1/models", { authorization: `Bearer ${key}` }],
+  anthropic: (key) => ["https://api.anthropic.com/v1/models?limit=1", { "x-api-key": key, "anthropic-version": "2023-06-01" }],
+  deepseek: (key) => ["https://api.deepseek.com/models", { authorization: `Bearer ${key}` }],
 };
 
+/** Authentication check only; this does not certify generation or tool-calling support. */
 export async function validateKey(provider: ProviderId, key: string) {
   const [url, headers] = endpoints[provider](key);
   try {
-    const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(10_000) });
-    if (res.ok) return "ok";
-    return [401, 403].includes(res.status) || (provider === "gemini" && res.status === 400) ? "invalid" : "unavailable";
-  } catch { return "unavailable"; }
+    const response = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(10_000) });
+    if (response.ok) return "ok" as const;
+    if (response.status === 401) return "invalid" as const;
+    if (response.status === 403) return "forbidden" as const;
+    return "unavailable" as const;
+  } catch {
+    return "unavailable" as const;
+  }
 }

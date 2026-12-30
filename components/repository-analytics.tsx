@@ -50,15 +50,14 @@ export function RepositoryKpis({
   const target = getKPIValues(repositories);
   const targetRef = useRef(target);
   targetRef.current = target;
+  const onAnimationStartRef = useRef(onAnimationStart);
+  onAnimationStartRef.current = onAnimationStart;
   const [values, setValues] = useState<KPIValues>(() => alreadyAnimated
     ? target
     : { total: 0, public: 0, private: 0, recentlyUpdated: 0 });
 
   useEffect(() => {
-    if (started.current) {
-      setValues(targetRef.current);
-      return;
-    }
+    if (started.current) return;
 
     const node = sectionRef.current;
     if (!node) return;
@@ -68,7 +67,7 @@ export function RepositoryKpis({
     const animate = () => {
       if (started.current) return;
       started.current = true;
-      onAnimationStart();
+      onAnimationStartRef.current();
       const destination = targetRef.current;
       const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
       if (reduceMotion) {
@@ -110,12 +109,15 @@ export function RepositoryKpis({
       if (frame) cancelAnimationFrame(frame);
     };
     // This component is mounted once for the repository-list visit. The target
-    // values are read from targetRef so a refresh updates the in-flight count.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // values and callback are read from refs so refreshes do not restart it.
+  }, [alreadyAnimated]);
 
   useEffect(() => {
-    if (started.current) setValues(target);
+    if (!started.current) return;
+    // Defer the state sync to the next frame. This avoids a synchronous
+    // setState inside an effect while keeping a refreshed target in sync.
+    const frame = requestAnimationFrame(() => setValues(targetRef.current));
+    return () => cancelAnimationFrame(frame);
   }, [target.total, target.public, target.private, target.recentlyUpdated]);
 
   const metrics = [
@@ -209,33 +211,35 @@ const RepositorySparkline = memo(function RepositorySparkline({
   };
 
   useEffect(() => {
-    if (activeIndex === null || !points[activeIndex]) {
-      setTooltip(null);
-      return;
-    }
+    if (activeIndex === null || !points[activeIndex]) return;
+    let frame = 0;
     const update = () => {
-      const rect = chartRef.current?.getBoundingClientRect();
-      const point = points[activeIndex];
-      if (!rect || !point) return;
-      const x = rect.left + (point.x / CHART_WIDTH) * rect.width;
-      const y = rect.top + (point.y / CHART_HEIGHT) * rect.height;
-      if (y < 0 || y > window.innerHeight) {
-        setTooltip(null);
-        return;
-      }
-      const halfWidth = TOOLTIP_WIDTH / 2;
-      const left = Math.min(window.innerWidth - halfWidth - 8, Math.max(halfWidth + 8, x));
-      const tooltipHeight = 48;
-      const above = y > 86 || y > window.innerHeight - tooltipHeight - 12;
-      const top = above
-        ? Math.max(tooltipHeight + 8, y - 9)
-        : Math.max(8, Math.min(window.innerHeight - tooltipHeight - 8, y + 13));
-      setTooltip({ left, top, above });
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const rect = chartRef.current?.getBoundingClientRect();
+        const point = points[activeIndex];
+        if (!rect || !point) return;
+        const x = rect.left + (point.x / CHART_WIDTH) * rect.width;
+        const y = rect.top + (point.y / CHART_HEIGHT) * rect.height;
+        if (y < 0 || y > window.innerHeight) {
+          setTooltip(null);
+          return;
+        }
+        const halfWidth = TOOLTIP_WIDTH / 2;
+        const left = Math.min(window.innerWidth - halfWidth - 8, Math.max(halfWidth + 8, x));
+        const tooltipHeight = 48;
+        const above = y > 86 || y > window.innerHeight - tooltipHeight - 12;
+        const top = above
+          ? Math.max(tooltipHeight + 8, y - 9)
+          : Math.max(8, Math.min(window.innerHeight - tooltipHeight - 8, y + 13));
+        setTooltip({ left, top, above });
+      });
     };
     update();
     window.addEventListener("scroll", update, true);
     window.addEventListener("resize", update);
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       window.removeEventListener("scroll", update, true);
       window.removeEventListener("resize", update);
     };
