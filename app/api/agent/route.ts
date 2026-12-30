@@ -5,7 +5,7 @@ import type { RepoContext } from "@/lib/agent/tools";
 import { canonicalizeChanges, hashCanonicalChanges } from "@/lib/agent/proposals";
 import { ProviderError, describeProviderError } from "@/lib/ai/providers/http";
 import { adapters, isUsable, toolCapable, type Usable } from "@/lib/ai/providers/registry";
-import { listToolModels, routeAuto } from "@/lib/ai/router";
+import { listToolModels, resolveManualModel, routeAuto } from "@/lib/ai/router";
 import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { gh } from "@/lib/github/client";
@@ -14,13 +14,15 @@ import { fail, handle } from "@/lib/http/guard";
 
 export const maxDuration = 300;
 const schema = z.object({
-  model: z.string().min(1).max(200),
+  // `auto` selects the configured automatic route. `provider:auto` selects one
+  // provider explicitly and asks the server to choose its discovered default.
+  model: z.string().min(1).max(300),
   repo: z.string().refine(validRepositorySlug),
   branch: z.string().refine(validBranchName),
   sha: z.string().regex(/^[0-9a-f]{40}$/),
   instruction: z.string().trim().min(1).max(8000),
 }).strict();
-const open = (r: { ciphertext: string; iv: string; auth_tag: string }) => decryptApiKey({ ciphertext: r.ciphertext, iv: r.iv, authTag: r.auth_tag });
+const open = (row: { ciphertext: string; iv: string; auth_tag: string }) => decryptApiKey({ ciphertext: row.ciphertext, iv: row.iv, authTag: row.auth_tag });
 
 export const POST = handle("agent", 10, async (body, { userId, db }) => {
   const parsed = schema.safeParse(body);
@@ -35,16 +37,22 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
   if (!github.data) return fail("Connect GitHub first", 409);
   const token = open(github.data);
   const keys: Partial<Record<Usable, string>> = {};
-  for (const r of saved.data ?? []) if (isUsable(r.provider)) keys[r.provider] = open(r);
+  for (const row of saved.data ?? []) if (isUsable(row.provider)) keys[row.provider] = open(row);
 
   const [provider, ...rest] = model.split(":");
-  const id = rest.join(":");
-  if (model !== "auto" && (!isUsable(provider) || !toolCapable[provider].test(id))) return fail("That model is not in the tool-capable registry.", 400);
+  let id = rest.join(":");
+  if (model !== "auto" && (!isUsable(provider) || (id !== "auto" && !toolCapable[provider].test(id)))) {
+    return fail("That provider or model is not in the tool-capable registry.", 400);
+  }
   const explicitKey = model !== "auto" && isUsable(provider) ? keys[provider] : undefined;
-  if (model !== "auto" && isUsable(provider) && !explicitKey) return fail(`No ${provider} API key is saved. Add it in Settings first.`, 400);
-  if (model !== "auto" && isUsable(provider) && explicitKey) {
+  if (model !== "auto" && !explicitKey) return fail(`No ${provider} API key is saved. Add it in Settings first.`, 400);
+  if (model !== "auto" && explicitKey && isUsable(provider)) {
     const available = await listToolModels(provider, explicitKey);
-    if (!available.includes(id)) return fail(`The selected ${provider} model is not currently compatible with repository tools. Refresh the model list and choose another model.`, 404);
+    try {
+      id = resolveManualModel(provider, id, available);
+    } catch (reason) {
+      return fail(reason instanceof Error ? reason.message : "The selected provider model is unavailable.", reason instanceof ProviderError ? reason.status : 404);
+    }
   }
 
   // Repository visibility alone is not authorization; require App installation scope.
@@ -60,10 +68,10 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
       const send = (type: "step" | "changes" | "answer" | "error", text: string, state?: "active" | "done" | "failed") => {
         try { controller.enqueue(encoder.encode(JSON.stringify({ type, text, ...(state ? { state } : {}) }) + "\n")); } catch { /* client left */ }
       };
-      const run = async (p: Usable, m: string, key: string) => {
-        send("step", `Using ${p}: ${m}`);
+      const run = async (selectedProvider: Usable, selectedModel: string, key: string) => {
+        send("step", `Using ${selectedProvider}: ${selectedModel}`);
         const ctx: RepoContext = { token, repo, branch, sha };
-        const answer = await runAgent({ adapter: adapters[p], model: m, key, ctx, instruction, onStep: (t, state) => send("step", t, state) });
+        const answer = await runAgent({ adapter: adapters[selectedProvider], model: selectedModel, key, ctx, instruction, onStep: (text, state) => send("step", text, state) });
         if (ctx.changes?.size) {
           const changes = canonicalizeChanges([...ctx.changes].map(([path, change]) => ({ path, ...change })));
           const diffHash = hashCanonicalChanges(changes);

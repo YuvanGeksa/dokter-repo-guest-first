@@ -3,7 +3,7 @@ import { z } from "zod";
 import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { gh } from "@/lib/github/client";
 import { hasInstalledRepositoryAccess, listInstalledRepositories } from "@/lib/github/access";
-import { validRepositorySlug } from "@/lib/github/validation";
+import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { fail, handle } from "@/lib/http/guard";
 
 const repo = z.string().min(3).max(201).refine(validRepositorySlug);
@@ -13,6 +13,7 @@ const schema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("activity"), repositories: z.array(repo).max(100) }),
   z.object({ op: z.literal("disconnect") }),
   z.object({ op: z.literal("branches"), repo }),
+  z.object({ op: z.literal("overview"), repo, branch: z.string().min(1).max(255).refine(validBranchName) }),
   z.object({ op: z.literal("tree"), repo, sha }),
   z.object({ op: z.literal("blob"), repo, sha }),
   z.object({ op: z.literal("commits"), repo, sha }),
@@ -63,7 +64,6 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
           const path = `/repos/${name}/stats/commit_activity`;
           let stats = await gh(token, path);
           // GitHub responds with 202 while it computes uncached statistics.
-          // Retry once after a short pause, as recommended by its REST API docs.
           if (!Array.isArray(stats)) {
             await new Promise((resolve) => setTimeout(resolve, 1_200));
             stats = await gh(token, path);
@@ -75,14 +75,11 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
               })
             : [];
           return { repo: name, weeks };
-        } catch (error) {
-          // GitHub may not have statistics ready yet, or the repository may
-          // not expose commit statistics. Other failures (especially rate
-          // limits and expired credentials) should remain visible.
-          if (error instanceof Error && "status" in error && [403, 404, 422].includes(Number((error as { status?: unknown }).status))) {
+        } catch (reason) {
+          if (reason instanceof Error && "status" in reason && [403, 404, 422].includes(Number((reason as { status?: unknown }).status))) {
             return { repo: name, weeks: [] };
           }
-          throw error;
+          throw reason;
         }
       }));
       activities.push(...result);
@@ -93,6 +90,28 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
   if (!(await hasInstalledRepositoryAccess(token, q.repo))) return fail("Repository is not included in a GitHub App installation authorized for this account", 403);
   const base = `/repos/${q.repo}`;
   if (q.op === "branches") return json({ branches: (await gh(token, `${base}/branches?per_page=100`)).map((b: { name: string; commit: { sha: string } }) => ({ name: b.name, sha: b.commit.sha })) });
+  if (q.op === "overview") {
+    const [pulls, allIssues, commits, pullCount, issueCount] = await Promise.all([
+      gh(token, `${base}/pulls?state=open&per_page=5`),
+      gh(token, `${base}/issues?state=open&per_page=10`),
+      gh(token, `${base}/commits?sha=${encodeURIComponent(q.branch)}&per_page=5`),
+      gh(token, `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:pr is:open`)}&per_page=1`),
+      gh(token, `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:issue is:open`)}&per_page=1`),
+    ]);
+    return json({
+      pullCount: typeof pullCount.total_count === "number" ? pullCount.total_count : pulls.length,
+      issueCount: typeof issueCount.total_count === "number" ? issueCount.total_count : allIssues.filter((item: { pull_request?: unknown }) => !item.pull_request).length,
+      pulls: pulls.map((item: { number: number; title: string; html_url: string; head?: { ref?: string }; updated_at?: string }) => ({ number: item.number, title: item.title, url: item.html_url, branch: item.head?.ref ?? "branch unavailable", updatedAt: item.updated_at })),
+      issues: allIssues.filter((item: { pull_request?: unknown }) => !item.pull_request).slice(0, 5).map((item: { number: number; title: string; html_url: string; updated_at?: string }) => ({ number: item.number, title: item.title, url: item.html_url, updatedAt: item.updated_at })),
+      commits: commits.map((item: { sha: string; html_url: string; commit?: { message?: string; author?: { name?: string; date?: string } | null } }) => ({
+        sha: item.sha,
+        message: (item.commit?.message ?? "").split("\n")[0],
+        author: item.commit?.author?.name ?? "Unknown author",
+        date: item.commit?.author?.date ?? "",
+        url: item.html_url,
+      })),
+    });
+  }
   if (q.op === "tree") {
     const data = await gh(token, `${base}/git/trees/${q.sha}?recursive=1`);
     return json({ truncated: data.truncated, tree: data.tree.map((e: { path: string; type: string; sha: string; size?: number }) => ({ path: e.path, type: e.type, sha: e.sha, size: e.size })) });

@@ -1,17 +1,29 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { adapters } from "../lib/ai/providers/registry";
-import { routeAuto } from "../lib/ai/router";
+import { listToolModels, resolveManualModel, routeAuto } from "../lib/ai/router";
 import { ProviderError } from "../lib/ai/providers/http";
+
+function installToolProbe(provider: "openai" | "anthropic" | "deepseek") {
+  const original = adapters[provider].generate;
+  adapters[provider].generate = async ({ model, messages }) => {
+    if (/embedding|audio|codex/i.test(model)) return { content: "", toolCalls: [], replay: {} };
+    return messages.some((message) => message.role === "tool")
+      ? { content: "OK", toolCalls: [], replay: {} }
+      : { content: "", toolCalls: [{ id: "probe-call", name: "dokter_repo_tool_compatibility_check", arguments: {} }], replay: {} };
+  };
+  return () => { adapters[provider].generate = original; };
+}
 
 test("automatic provider routing falls back only after a retryable provider failure", async () => {
   const oldGemini = adapters.gemini.listModels;
   const oldOpenAI = adapters.openai.listModels;
+  const restoreOpenAIProbe = installToolProbe("openai");
   adapters.gemini.listModels = async () => ["gemini-3.8-flash"];
   adapters.openai.listModels = async () => ["gpt-4.1-mini"];
   const attempted: string[] = [];
   try {
-    const result = await routeAuto({ gemini: "gemini-test-key", openai: "openai-test-key" }, async (provider, model) => {
+    const result = await routeAuto({ gemini: "gemini-test-key-first", openai: "openai-test-key-first" }, async (provider, model) => {
       attempted.push(`${provider}:${model}`);
       if (provider === "gemini") throw new ProviderError("temporary upstream failure", 503, true, { provider, model });
       return provider;
@@ -21,6 +33,26 @@ test("automatic provider routing falls back only after a retryable provider fail
   } finally {
     adapters.gemini.listModels = oldGemini;
     adapters.openai.listModels = oldOpenAI;
+    restoreOpenAIProbe();
+  }
+});
+
+test("automatic routing respects the existing priority when Gemini and Claude keys are both saved", async () => {
+  const oldGemini = adapters.gemini.listModels;
+  const oldAnthropic = adapters.anthropic.listModels;
+  adapters.gemini.listModels = async () => ["gemini-3.8-flash"];
+  adapters.anthropic.listModels = async () => ["claude-sonnet-example"];
+  let selected = "";
+  try {
+    const result = await routeAuto({ gemini: "gemini-plus-claude-gemini-key", anthropic: "gemini-plus-claude-claude-key" }, async (provider, model) => {
+      selected = `${provider}:${model}`;
+      return selected;
+    });
+    assert.equal(result, "gemini:gemini-3.8-flash");
+    assert.equal(selected, "gemini:gemini-3.8-flash");
+  } finally {
+    adapters.gemini.listModels = oldGemini;
+    adapters.anthropic.listModels = oldAnthropic;
   }
 });
 
@@ -31,7 +63,7 @@ test("automatic routing does not silently switch after authentication or model c
   adapters.openai.listModels = async () => ["gpt-4.1-mini"];
   let openAIAttempts = 0;
   try {
-    await assert.rejects(routeAuto({ gemini: "gemini-test-key", openai: "openai-test-key" }, async (provider) => {
+    await assert.rejects(routeAuto({ gemini: "gemini-test-key-second", openai: "openai-test-key-second" }, async (provider) => {
       if (provider === "gemini") throw new ProviderError("invalid configuration", 400, false, { provider, model: "gemini-3.8-flash" });
       openAIAttempts++;
       return provider;
@@ -47,17 +79,63 @@ test("automatic routing reports missing provider keys clearly", async () => {
   await assert.rejects(routeAuto({}, async () => "unreachable"), /No provider API key is saved/);
 });
 
-
 test("automatic routing can fall back when a provider model catalog is temporarily unavailable", async () => {
   const oldGemini = adapters.gemini.listModels;
   const oldOpenAI = adapters.openai.listModels;
+  const restoreOpenAIProbe = installToolProbe("openai");
   adapters.gemini.listModels = async () => { throw new ProviderError("Gemini catalog timeout", 504, true, { provider: "gemini" }); };
   adapters.openai.listModels = async () => ["gpt-4.1-mini"];
   try {
-    const result = await routeAuto({ gemini: "gemini-test-key", openai: "openai-test-key" }, async (provider) => provider);
+    const result = await routeAuto({ gemini: "gemini-catalog-timeout-key", openai: "openai-fallback-key" }, async (provider) => provider);
     assert.equal(result, "openai");
   } finally {
     adapters.gemini.listModels = oldGemini;
     adapters.openai.listModels = oldOpenAI;
+    restoreOpenAIProbe();
   }
+});
+
+test("automatic routing can select Anthropic when it is the only configured provider", async () => {
+  const oldAnthropic = adapters.anthropic.listModels;
+  const restoreAnthropicProbe = installToolProbe("anthropic");
+  adapters.anthropic.listModels = async () => ["claude-sonnet-example"];
+  try {
+    const result = await routeAuto({ anthropic: "claude-only-test-key" }, async (provider, model) => `${provider}:${model}`);
+    assert.equal(result, "anthropic:claude-sonnet-example");
+  } finally {
+    adapters.anthropic.listModels = oldAnthropic;
+    restoreAnthropicProbe();
+  }
+});
+
+test("provider model discovery retains exact returned IDs and filters tool-incompatible categories", async () => {
+  const oldAnthropic = adapters.anthropic.listModels;
+  const oldOpenAI = adapters.openai.listModels;
+  const oldDeepSeek = adapters.deepseek.listModels;
+  const restoreAnthropicProbe = installToolProbe("anthropic");
+  const restoreOpenAIProbe = installToolProbe("openai");
+  const restoreDeepSeekProbe = installToolProbe("deepseek");
+  adapters.anthropic.listModels = async () => ["claude-fable-5-2", "claude-opus-5-6", "claude-haiku-audio"];
+  adapters.openai.listModels = async () => ["gpt-4.1-mini", "gpt-4.1-audio", "gpt-4.1-codex"];
+  adapters.deepseek.listModels = async () => ["deepseek-chat", "deepseek-embedding"];
+  try {
+    assert.deepEqual(await listToolModels("anthropic", "dynamic-anthropic-test-key"), ["claude-fable-5-2", "claude-opus-5-6"]);
+    assert.deepEqual(await listToolModels("openai", "dynamic-openai-test-key"), ["gpt-4.1-mini"]);
+    assert.deepEqual(await listToolModels("deepseek", "dynamic-deepseek-test-key"), ["deepseek-chat"]);
+  } finally {
+    adapters.anthropic.listModels = oldAnthropic;
+    adapters.openai.listModels = oldOpenAI;
+    adapters.deepseek.listModels = oldDeepSeek;
+    restoreAnthropicProbe();
+    restoreOpenAIProbe();
+    restoreDeepSeekProbe();
+  }
+});
+
+
+test("manual model resolution preserves the exact requested provider model and never substitutes a fallback", () => {
+  assert.equal(resolveManualModel("anthropic", "claude-opus-5-6", ["claude-fable-5-2", "claude-opus-5-6"]), "claude-opus-5-6");
+  assert.equal(resolveManualModel("deepseek", "auto", ["deepseek-chat"]), "deepseek-chat");
+  assert.equal(resolveManualModel("openai", "gpt-4.1-mini", ["gpt-4.1-mini"]), "gpt-4.1-mini");
+  assert.throws(() => resolveManualModel("anthropic", "claude-explicit-unavailable", ["claude-fable-5-2"]), /no fallback was attempted/);
 });
