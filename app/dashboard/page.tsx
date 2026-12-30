@@ -14,6 +14,7 @@ import { Counter, RepoCount, Sparkline } from "@/components/widgets";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import Link from "next/link";
+import { DashboardRepositories } from "@/components/dashboard-repositories";
 
 const stats = [
   {
@@ -26,14 +27,14 @@ const stats = [
   {
     label: "Agent sessions",
     value: "—",
-    detail: "Live metrics not wired yet",
+    detail: "Session history is not persisted yet",
     icon: Bot,
     tone: "violet",
   },
   {
     label: "Pull requests",
     value: "—",
-    detail: "Live metrics not wired yet",
+    detail: "Only proposals opened by this workspace are counted",
     icon: GitPullRequest,
     tone: "cyan",
   },
@@ -75,6 +76,22 @@ async function proposalHistory() {
 
 export default async function DashboardPage() {
   const history = await proposalHistory();
+  let githubConnected = false;
+  let providerConfigured = false;
+  try {
+    const { data: { user } } = await (await createSupabaseServerClient()).auth.getUser();
+    if (user) {
+      const db = createSupabaseAdminClient();
+      const [{ data: github }, { data: providers }] = await Promise.all([
+        db.from("github_connections").select("login").eq("user_id", user.id).maybeSingle(),
+        db.from("provider_credentials").select("provider").eq("user_id", user.id),
+      ]);
+      githubConnected = Boolean(github?.login);
+      providerConfigured = Boolean(providers?.length);
+    }
+  } catch {
+    // The dashboard remains usable when status metadata cannot be read.
+  }
   return (
     <div className="space-y-6 sm:space-y-7">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -84,14 +101,13 @@ export default async function DashboardPage() {
             Your codebase, in focus.
           </h1>
           <p className="mt-2 max-w-xl text-sm muted">
-            Understand your repositories, investigate issues, and review
-            AI-prepared changes from one workspace.
+            Repository workspace, investigation entry point, and a clear view of what is ready to configure.
           </p>
         </div>
 
-        <Link href="/agent" className="primary-button">
+        <Link href={githubConnected && providerConfigured ? "/agent" : githubConnected ? "/settings" : "/repositories"} className="primary-button">
           <Sparkles size={16} />
-          Open AI Agent
+          {githubConnected && providerConfigured ? "Open AI Agent" : githubConnected ? "Configure AI provider" : "Connect GitHub"}
           <ArrowUpRight size={15} />
         </Link>
       </div>
@@ -116,13 +132,13 @@ export default async function DashboardPage() {
           </p>
 
           <div className="mt-6 flex flex-wrap gap-2">
-            <Link href="/repositories" className="primary-button">
-              Connect a repository
+            <Link href={githubConnected ? "/repositories" : "/api/github/connect"} className="primary-button">
+              {githubConnected ? "Manage repositories" : "Connect GitHub"}
               <ArrowUpRight size={14} />
             </Link>
 
             <Link href="/settings" className="secondary-button">
-              Configure AI provider
+              {providerConfigured ? "Manage AI provider" : "Configure AI provider"}
             </Link>
           </div>
         </div>
@@ -134,11 +150,11 @@ export default async function DashboardPage() {
           </div>
 
           <p className="mt-2 text-sm font-semibold">
-            Workspace ready to configure
+            {githubConnected && providerConfigured ? "Ready to investigate" : "Finish workspace setup"}
           </p>
 
           <p className="mt-1 text-xs text-white/35">
-            Connect GitHub and add a provider key to begin
+            {githubConnected ? "GitHub connected" : "Connect GitHub"} · {providerConfigured ? "AI provider configured" : "Add an AI provider key"}
           </p>
         </div>
       </section>
@@ -162,18 +178,17 @@ export default async function DashboardPage() {
             </div>
 
             <p className="mt-1 max-w-2xl text-xs leading-5 muted">
-              No account, email, or password needed. Connect GitHub to identify
-              your developer profile and grant access to repositories.
+              No email or password needed. GitHub provides repository access; configure an AI provider in Settings to run investigations.
             </p>
           </div>
         </div>
 
         <Link
-          href="/repositories"
+          href={githubConnected ? "/repositories" : "/api/github/connect"}
           className="secondary-button shrink-0"
         >
           <Github size={15} />
-          Connect GitHub
+          {githubConnected ? "Manage GitHub" : "Connect GitHub"}
           <ArrowUpRight size={13} />
         </Link>
       </section>
@@ -202,6 +217,8 @@ export default async function DashboardPage() {
         ))}
       </div>
 
+      <DashboardRepositories />
+
       <section data-spot className="glass-panel rounded-[24px] p-5 sm:p-6">
         <h2 className="section-title">Change proposals</h2>
         <p className="mt-1 text-xs muted">Prepared by the agent, per day, last 14 days</p>
@@ -214,7 +231,7 @@ export default async function DashboardPage() {
             <div>
               <h2 className="section-title">Recent activity</h2>
               <p className="mt-1 text-xs muted">
-                No tasks yet. Agent runs will appear here.
+                Persistent agent task history is not available yet.
               </p>
             </div>
 
@@ -227,7 +244,7 @@ export default async function DashboardPage() {
             </Link>
           </div>
 
-          <div className="mt-5 space-y-3">
+          {tasks.length === 0 ? <div className="mt-5 rounded-2xl border border-white/[.07] bg-white/[.025] p-4"><p className="text-xs muted">No saved task events are available in this build.</p><Link href="/agent" className="mt-3 inline-flex items-center gap-1 text-xs text-indigo-200/75 hover:text-white">Start an investigation <ArrowUpRight size={13}/></Link></div> : <div className="mt-5 space-y-3">
             {tasks.map((task) => (
               <div key={task.title} className="activity-card">
                 <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-white/[.06] text-indigo-100/75">
@@ -249,7 +266,7 @@ export default async function DashboardPage() {
                 </span>
               </div>
             ))}
-          </div>
+          </div>}
         </section>
 
         <section className="glass-panel rounded-[24px] p-5 sm:p-6">
