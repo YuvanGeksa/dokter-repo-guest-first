@@ -10,6 +10,7 @@ const repo = z.string().min(3).max(201).refine(validRepositorySlug);
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const schema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("repos") }),
+  z.object({ op: z.literal("activity"), repositories: z.array(repo).max(100) }),
   z.object({ op: z.literal("disconnect") }),
   z.object({ op: z.literal("branches"), repo }),
   z.object({ op: z.literal("tree"), repo, sha }),
@@ -40,9 +41,55 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
       installations,
       truncated: false,
       installUrl: process.env.GITHUB_APP_SLUG ? `https://github.com/apps/${encodeURIComponent(process.env.GITHUB_APP_SLUG)}/installations/new` : null,
-      repos: repositories.map((r) => ({ name: r.full_name, private: r.private, branch: r.default_branch, description: r.description, language: r.language })),
+      repos: repositories.map((r) => ({ name: r.full_name, private: r.private, branch: r.default_branch, description: r.description, language: r.language, pushedAt: r.pushed_at ?? null })),
     });
   }
+  if (q.op === "activity") {
+    // Check the entire batch against the repositories exposed by the connected
+    // GitHub App installations before requesting any repository statistics.
+    const installed = await listInstalledRepositories(token);
+    const allowed = new Set(installed.repositories.map((item) => item.full_name.toLowerCase()));
+    if (q.repositories.some((name) => !allowed.has(name.toLowerCase()))) {
+      return fail("One or more repositories are not included in a GitHub App installation authorized for this account", 403);
+    }
+
+    const activities: { repo: string; weeks: { week: string; total: number }[] }[] = [];
+    // GitHub's commit-activity endpoint returns real weekly totals for the
+    // default branch. Keep concurrency bounded for large installations.
+    for (let offset = 0; offset < q.repositories.length; offset += 12) {
+      const batch = q.repositories.slice(offset, offset + 12);
+      const result = await Promise.all(batch.map(async (name) => {
+        try {
+          const path = `/repos/${name}/stats/commit_activity`;
+          let stats = await gh(token, path);
+          // GitHub responds with 202 while it computes uncached statistics.
+          // Retry once after a short pause, as recommended by its REST API docs.
+          if (!Array.isArray(stats)) {
+            await new Promise((resolve) => setTimeout(resolve, 1_200));
+            stats = await gh(token, path);
+          }
+          const weeks = Array.isArray(stats)
+            ? stats.slice(-12).flatMap((item: { week?: number; total?: number }) => {
+                if (!Number.isFinite(item?.week) || !Number.isFinite(item?.total)) return [];
+                return [{ week: new Date(item.week! * 1000).toISOString(), total: Math.max(0, Math.floor(item.total!)) }];
+              })
+            : [];
+          return { repo: name, weeks };
+        } catch (error) {
+          // GitHub may not have statistics ready yet, or the repository may
+          // not expose commit statistics. Other failures (especially rate
+          // limits and expired credentials) should remain visible.
+          if (error instanceof Error && "status" in error && [403, 404, 422].includes(Number((error as { status?: unknown }).status))) {
+            return { repo: name, weeks: [] };
+          }
+          throw error;
+        }
+      }));
+      activities.push(...result);
+    }
+    return json({ activities });
+  }
+
   if (!(await hasInstalledRepositoryAccess(token, q.repo))) return fail("Repository is not included in a GitHub App installation authorized for this account", 403);
   const base = `/repos/${q.repo}`;
   if (q.op === "branches") return json({ branches: (await gh(token, `${base}/branches?per_page=100`)).map((b: { name: string; commit: { sha: string } }) => ({ name: b.name, sha: b.commit.sha })) });

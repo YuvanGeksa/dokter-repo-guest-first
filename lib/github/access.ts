@@ -29,6 +29,7 @@ export type InstalledRepository = {
   default_branch: string;
   description: string | null;
   language: string | null;
+  pushed_at?: string | null;
 };
 type RepositoryList = { total_count: number; repositories: InstalledRepository[] };
 

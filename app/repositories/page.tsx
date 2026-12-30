@@ -1,8 +1,13 @@
 "use client";
 import { motion, MotionConfig } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
+import {
+  RepositoryActivitySparkline,
+  RepositoryKpis,
+  type RepositoryActivityWeek,
+} from "@/components/repository-analytics";
 
-type Repo = { name: string; private: boolean; branch: string; description: string | null; language: string | null };
+type Repo = { name: string; private: boolean; branch: string; description: string | null; language: string | null; pushedAt: string | null };
 type Installation = { id: number; accountLogin: string | null; accountType: string | null; repositorySelection: "all" | "selected" | "unknown"; settingsUrl: string | null; repositoryCount: number; permissions: Record<string, string> };
 type Branch = { name: string; sha: string };
 type Entry = { path: string; type: string; sha: string; size?: number };
@@ -16,6 +21,9 @@ export default function RepositoriesPage() {
   const latest = useRef(0);
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
+  const [activity, setActivity] = useState<Record<string, RepositoryActivityWeek[]>>({});
+  const [activityLoading, setActivityLoading] = useState(false);
+  const kpiAnimationHasRun = useRef(false);
 
   // Only the newest request may update the screen, so a slow reply can't show another repository's data.
   async function call<T>(body: object, done: (data: T) => void) {
@@ -42,7 +50,59 @@ export default function RepositoriesPage() {
     };
     setNotice(messages[code] ?? `GitHub connection failed (${code}). Check SETUP_GITHUB.md and try again.`);
   }, []);
-  useEffect(() => { call<NonNullable<typeof account>>({ op: "repos" }, setAccount); }, []);
+  useEffect(() => {
+    call<NonNullable<typeof account>>({ op: "repos" }, (data) => {
+      setActivityLoading(data.repos.length > 0);
+      setAccount(data);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!account) {
+      setActivity({});
+      setActivityLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let current = true;
+    setActivity({});
+    setActivityLoading(account.repos.length > 0);
+
+    async function loadActivity() {
+      try {
+        // Chunk large workspaces to keep request bodies bounded. Each server
+        // request fetches weekly GitHub statistics with bounded concurrency.
+        for (let offset = 0; offset < account.repos.length; offset += 100) {
+          const repositories = account.repos.slice(offset, offset + 100).map((item) => item.name);
+          const response = await fetch("/api/github", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ op: "activity", repositories }),
+            signal: controller.signal,
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(data.error || "Could not load repository activity");
+          if (!current) return;
+          const next = Array.isArray(data.activities)
+            ? Object.fromEntries(data.activities.map((item: { repo: string; weeks: RepositoryActivityWeek[] }) => [item.repo, item.weeks]))
+            : {};
+          setActivity((previous) => ({ ...previous, ...next }));
+        }
+      } catch {
+        // The list and its GitHub-derived KPIs remain useful even when GitHub
+        // has not prepared commit statistics or the activity endpoint fails.
+      } finally {
+        if (current) setActivityLoading(false);
+      }
+    }
+
+    if (account.repos.length > 0) void loadActivity();
+    return () => {
+      current = false;
+      controller.abort();
+    };
+  }, [account]);
 
   function openRef(name: string, next: string) {
     setSha(next); setDir(""); setFile(undefined); setCommits(undefined); setTree([]);
@@ -71,7 +131,11 @@ export default function RepositoriesPage() {
       {repo && <button className="secondary-button" onClick={() => { latest.current++; setBusy(false); setError(""); openRepo(""); }}>All repositories</button>}
       {!repo && <a className={account ? "secondary-button" : "primary-button"} href="/api/github/connect">{account ? "Reconnect GitHub" : "Connect GitHub"}</a>}
       {!repo && account && account.installations.length === 0 && account.installUrl && <a className="secondary-button" href={account.installUrl}>Install GitHub App</a>}
-      {!repo && account && <button className="secondary-button" onClick={() => call<NonNullable<typeof account>>({ op: "repos" }, setAccount)}>Refresh list</button>}
+      {!repo && account && <button className="secondary-button" onClick={() => {
+        setActivity({});
+        setActivityLoading(account.repos.length > 0);
+        call<NonNullable<typeof account>>({ op: "repos" }, setAccount);
+      }}>Refresh list</button>}
       {!repo && account && <button className="secondary-button" onClick={() => call({ op: "disconnect" }, () => { setAccount(undefined); openRepo(""); })}>Disconnect</button>}
     </div>
     {notice && <p role="alert" className="text-red-300">{notice}</p>}
@@ -99,14 +163,24 @@ export default function RepositoriesPage() {
 
     {!repo && account && <>
       <input type="search" aria-label="Filter repositories" placeholder="Filter by name" value={query} onChange={(e) => setQuery(e.target.value)} className="field" />
+      <RepositoryKpis
+        repositories={account.repos}
+        alreadyAnimated={kpiAnimationHasRun.current}
+        onAnimationStart={() => { kpiAnimationHasRun.current = true; }}
+      />
       <ul className="border-t border-[var(--edge)]">
-        {shown.map((r) => <li key={r.name}><button className="row !py-3" onClick={() => openRepo(r.name)}>
-          <span className="block text-[15px] font-medium">{r.name}</span>
-          {r.description && <span className="muted line-clamp-1 text-[13px]">{r.description}</span>}
-          <span className="muted mt-1 flex flex-wrap gap-x-4 text-xs">
-            <span>{r.private ? "Private" : "Public"}</span>{r.language && <span>{r.language}</span>}<span className="font-mono">{r.branch}</span>
-          </span>
-        </button></li>)}
+        {shown.map((r) => <li key={r.name}>
+          <div className="row !flex !min-h-[60px] !items-center !justify-between !gap-3 !py-2.5 transition-colors hover:bg-[var(--raised)]">
+            <button type="button" className="min-w-0 flex-1 self-stretch rounded-md text-left outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)]" onClick={() => openRepo(r.name)}>
+              <span className="block break-words text-[15px] font-medium">{r.name}</span>
+              {r.description && <span className="muted line-clamp-1 text-[13px]">{r.description}</span>}
+              <span className="muted mt-1 flex flex-wrap gap-x-4 text-xs">
+                <span>{r.private ? "Private" : "Public"}</span>{r.language && <span>{r.language}</span>}<span className="font-mono">{r.branch}</span>
+              </span>
+            </button>
+            <RepositoryActivitySparkline activity={activity[r.name]} loading={activityLoading && !activity[r.name]} />
+          </div>
+        </li>)}
       </ul>
       {shown.length === 0 && <p className="muted">{query
         ? "No repository matches that name."
