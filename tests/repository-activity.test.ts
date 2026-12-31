@@ -2,8 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   assembleRepositoryPulse,
+  createInFlightRequestDeduper,
   exactCountFromFirstPage,
   hasNextPage,
+  repositoryActivityKey,
   snapshotAccountRepositories,
 } from "../lib/github/repository-activity";
 
@@ -19,6 +21,31 @@ function sampleIssue(number: number) {
 function sampleCommit(sha: string) {
   return { sha, html_url: `https://github.com/owner/repo/commit/${sha}`, commit: { message: "First line\nBody", author: { name: "Test author", date: "2026-12-31T00:00:00Z" } } };
 }
+
+test("activity identity changes for repository and branch switches", () => {
+  assert.equal(repositoryActivityKey("owner/one", "main"), "owner/one\u0000main");
+  assert.notEqual(repositoryActivityKey("owner/one", "main"), repositoryActivityKey("owner/two", "main"));
+  assert.notEqual(repositoryActivityKey("owner/one", "main"), repositoryActivityKey("owner/one", "feature"));
+  assert.equal(repositoryActivityKey("owner/one", ""), "");
+});
+
+test("identical in-flight activity requests are coalesced and removed after completion", async () => {
+  const dedupe = createInFlightRequestDeduper<number>();
+  let calls = 0;
+  let finish: ((value: number) => void) | undefined;
+  const request = () => {
+    calls++;
+    return new Promise<number>((resolve) => { finish = resolve; });
+  };
+  const first = dedupe("owner/repo\u0000main", request);
+  const second = dedupe("owner/repo\u0000main", request);
+  assert.equal(calls, 1);
+  finish?.(42);
+  assert.equal(await first, 42);
+  assert.equal(await second, 42);
+  assert.equal(await dedupe("owner/repo\u0000main", async () => { calls++; return 43; }), 43);
+  assert.equal(calls, 2);
+});
 
 test("repository activity snapshot handles an undefined account and an empty list", () => {
   assert.equal(snapshotAccountRepositories(undefined), undefined);
@@ -57,7 +84,7 @@ test("successful repository endpoints return exact counts and preserve independe
 test("an Issues 403 does not erase successful Pull Requests and Commits or become an empty count", () => {
   const pulse = assembleRepositoryPulse({
     pulls: endpoint([samplePull(1)]),
-    issues: { value: null, headers: null, error: "GitHub denied GET /repos/owner/repo/issues (HTTP 403). Required GitHub App permissions: issues=read." },
+    issues: { value: null, headers: null, error: "GitHub denied GET /repos/owner/repo/issues (HTTP 403). Required GitHub App permissions: issues=read.", status: 403 },
     commits: endpoint([sampleCommit("def456")]),
   });
   assert.equal(pulse.pullCount, 1);
@@ -65,8 +92,10 @@ test("an Issues 403 does not erase successful Pull Requests and Commits or becom
   assert.deepEqual(pulse.pulls.map((item) => item.number), [1]);
   assert.equal(pulse.issues.length, 0);
   assert.equal(pulse.commits.length, 1);
-  assert.match(pulse.warnings.join(" "), /Issues:.*issues=read/);
-  assert.equal(pulse.endpointStatus.issues, "error");
+  assert.match(pulse.warnings.join(" "), /GitHub Issues permission is unavailable/);
+  assert.equal(pulse.endpointStatus.issues, "permission_denied");
+  assert.equal(pulse.endpointDetails.issues?.requiredPermission, "Issues: Read-only");
+  assert.match(pulse.endpointDetails.issues?.message ?? "", /issues=read/);
 });
 
 test("a pull-request 422 does not erase successful issue and commit cards", () => {
@@ -94,4 +123,70 @@ test("a capped REST first page keeps visible cards but reports an unavailable ex
   assert.equal(pulse.pulls.length, 5);
   assert.equal(pulse.issueCount, 1);
   assert.match(pulse.warnings.join(" "), /exact total is unavailable/);
+});
+
+test("a Pull Requests 403 does not erase successful Issues and Commits", () => {
+  const pulse = assembleRepositoryPulse({
+    pulls: { value: null, headers: null, error: "GitHub denied pull request GET access (HTTP 403).", status: 403 },
+    issues: endpoint([sampleIssue(12)]),
+    commits: endpoint([sampleCommit("pulls-ok")]),
+  });
+  assert.equal(pulse.pullCount, null);
+  assert.equal(pulse.issueCount, 1);
+  assert.equal(pulse.issues[0].number, 12);
+  assert.equal(pulse.commits.length, 1);
+  assert.equal(pulse.endpointStatus.pulls, "permission_denied");
+  assert.equal(pulse.endpointDetails.pulls?.requiredPermission, "Pull requests: Read-only");
+});
+
+test("a Commits 403 does not erase successful Pull Requests and Issues", () => {
+  const pulse = assembleRepositoryPulse({
+    pulls: endpoint([samplePull(21)]),
+    issues: endpoint([sampleIssue(22)]),
+    commits: { value: null, headers: null, error: "GitHub denied repository GET access (HTTP 403).", status: 403 },
+  });
+  assert.equal(pulse.pullCount, 1);
+  assert.equal(pulse.issueCount, 1);
+  assert.equal(pulse.pulls[0].number, 21);
+  assert.equal(pulse.issues[0].number, 22);
+  assert.equal(pulse.commits.length, 0);
+  assert.equal(pulse.endpointStatus.commits, "permission_denied");
+  assert.equal(pulse.endpointDetails.commits?.requiredPermission, "Contents: Read-only");
+});
+
+test("all endpoint failures remain explicit and never become successful zero counts", () => {
+  const pulse = assembleRepositoryPulse({
+    pulls: { value: null, headers: null, error: "GitHub denied access", status: 403 },
+    issues: { value: null, headers: null, error: "GitHub rate limit reached", status: 429 },
+    commits: { value: null, headers: null, error: "GitHub is unreachable", status: 504 },
+  });
+  assert.equal(pulse.pullCount, null);
+  assert.equal(pulse.issueCount, null);
+  assert.deepEqual(pulse.endpointStatus, { pulls: "permission_denied", issues: "rate_limited", commits: "network_error" });
+  assert.equal(pulse.endpointErrors.pulls, "GitHub denied access");
+  assert.equal(pulse.endpointErrors.issues, "GitHub rate limit reached");
+  assert.equal(pulse.endpointErrors.commits, "GitHub is unreachable");
+  assert.equal(pulse.warnings.length, 3);
+});
+
+test("empty successful endpoints are distinguishable from failed endpoints", () => {
+  const pulse = assembleRepositoryPulse({ pulls: endpoint([]), issues: endpoint([]), commits: endpoint([]) });
+  assert.equal(pulse.pullCount, 0);
+  assert.equal(pulse.issueCount, 0);
+  assert.equal(pulse.endpointStatus.pulls, "ok");
+  assert.equal(pulse.endpointStatus.issues, "ok");
+  assert.equal(pulse.endpointStatus.commits, "ok");
+  assert.deepEqual(pulse.warnings, []);
+});
+
+test("repository, rate-limit, network and generic GitHub failures get separate classifications", () => {
+  const pulse = assembleRepositoryPulse({
+    pulls: { value: null, headers: null, error: "GitHub resource was not found", status: 404 },
+    issues: { value: null, headers: null, error: "GitHub rate limit reached", status: 429 },
+    commits: { value: null, headers: null, error: "Unexpected GitHub response", status: 502 },
+  });
+  assert.deepEqual(pulse.endpointStatus, { pulls: "repository_unavailable", issues: "rate_limited", commits: "error" });
+  assert.equal(pulse.endpointDetails.pulls?.requiredPermission, null);
+  assert.equal(pulse.endpointDetails.issues?.requiredPermission, null);
+  assert.equal(pulse.endpointDetails.commits?.requiredPermission, null);
 });

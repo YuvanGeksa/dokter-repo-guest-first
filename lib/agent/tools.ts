@@ -5,7 +5,16 @@ import type { ToolSpec } from "@/lib/ai/providers/types";
 import { gh } from "@/lib/github/client";
 import type { GitHubBlob, GitHubCommitHistoryItem, GitHubTree, GitHubTreeEntry } from "@/lib/github/types";
 
-export type RepoContext = { token: string; repo: string; branch: string; sha: string; tree?: GitHubTreeEntry[]; changes?: Map<string, { before: string | null; after: string | null }> };
+export type RepoContext = {
+  token: string;
+  repo: string;
+  branch: string;
+  sha: string;
+  tree?: GitHubTreeEntry[];
+  treePromise?: Promise<GitHubTreeEntry[]>;
+  blobCache?: Map<string, Promise<{ content: string; size: number }>>;
+  changes?: Map<string, { before: string | null; after: string | null }>;
+};
 
 export const secretFile = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|\.npmrc|\.pypirc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|secrets?(\.(json|ya?ml|toml))?|service[-_]?account[^/]*\.json|[^/]*\.(pem|key|p12|pfx|jks|keystore|env))$/i;
 const noise = /(^|\/)(node_modules|dist|build|\.next|vendor)\/|\.(lock|min\.js|png|jpe?g|gif|webp|ico|pdf|zip|woff2?)$|package-lock\.json$/i;
@@ -30,30 +39,51 @@ const schemas = {
 };
 
 export async function tree(c: RepoContext) {
-  if (!c.tree) {
-    const result = await gh<GitHubTree>(c.token, `/repos/${c.repo}/git/trees/${c.sha}?recursive=1`);
-    if (!result || typeof result !== "object" || typeof result.truncated !== "boolean" || !Array.isArray(result.tree)) {
-      throw new Error("GitHub returned an invalid repository tree response.");
-    }
-    if (result.truncated || result.tree.length > 50_000) {
-      throw new Error("Repository tree is too large to inspect safely in one pass.");
-    }
-    if (!result.tree.every((entry) => entry && typeof entry.path === "string" && typeof entry.type === "string" && typeof entry.sha === "string" && typeof entry.mode === "string")) {
-      throw new Error("GitHub returned an invalid repository tree entry.");
-    }
-    c.tree = result.tree.filter((entry) => entry.type === "blob");
+  if (c.tree) return c.tree;
+  if (!c.treePromise) {
+    c.treePromise = (async () => {
+      const result = await gh<GitHubTree>(c.token, `/repos/${c.repo}/git/trees/${c.sha}?recursive=1`);
+      if (!result || typeof result !== "object" || typeof result.truncated !== "boolean" || !Array.isArray(result.tree)) {
+        throw new Error("GitHub returned an invalid repository tree response.");
+      }
+      if (result.truncated || result.tree.length > 50_000) {
+        throw new Error("Repository tree is too large to inspect safely in one pass.");
+      }
+      if (!result.tree.every((entry) => entry && typeof entry.path === "string" && typeof entry.type === "string" && typeof entry.sha === "string" && typeof entry.mode === "string")) {
+        throw new Error("GitHub returned an invalid repository tree entry.");
+      }
+      c.tree = result.tree.filter((entry) => entry.type === "blob");
+      return c.tree;
+    })().catch((error) => {
+      c.treePromise = undefined;
+      throw error;
+    });
   }
-  return c.tree;
+  const pending = c.treePromise;
+  if (!pending) throw new Error("Repository tree request was not initialized.");
+  return pending;
 }
+
 const read = async (c: RepoContext, sha: string, maxBytes = 100_000) => {
-  const blob = await gh<GitHubBlob>(c.token, `/repos/${c.repo}/git/blobs/${sha}`);
-  if (!blob || typeof blob !== "object" || typeof blob.content !== "string" || typeof blob.size !== "number" || blob.encoding !== "base64") {
-    throw new Error("GitHub returned an invalid blob response.");
+  c.blobCache ??= new Map();
+  let pending = c.blobCache.get(sha);
+  if (!pending) {
+    pending = (async () => {
+      const blob = await gh<GitHubBlob>(c.token, `/repos/${c.repo}/git/blobs/${sha}`);
+      if (!blob || typeof blob !== "object" || typeof blob.content !== "string" || typeof blob.size !== "number" || blob.encoding !== "base64") {
+        throw new Error("GitHub returned an invalid blob response.");
+      }
+      const bytes = Buffer.from(blob.content, "base64");
+      return { content: bytes.toString("utf8"), size: Math.max(blob.size, bytes.byteLength) };
+    })().catch((error) => {
+      c.blobCache?.delete(sha);
+      throw error;
+    });
+    c.blobCache.set(sha, pending);
   }
-  if (blob.size > maxBytes) throw new Error("File is too large to send to the model.");
-  const bytes = Buffer.from(blob.content, "base64");
-  if (bytes.byteLength > maxBytes) throw new Error("File is too large to send to the model.");
-  return redact(bytes.toString("utf8"));
+  const blob = await pending;
+  if (blob.size > maxBytes || Buffer.byteLength(blob.content, "utf8") > maxBytes) throw new Error("File is too large to send to the model.");
+  return redact(blob.content);
 };
 
 export async function runTool(c: RepoContext, name: string, raw: unknown): Promise<string> {
@@ -110,6 +140,6 @@ export async function runTool(c: RepoContext, name: string, raw: unknown): Promi
   } catch (error) {
     // An expired GitHub session or rate limit ends the run; other failures go back to the model.
     if (error instanceof ProviderError && (error.status === 409 || error.status === 429)) throw error;
-    return `Error: ${(error as Error).message}`;
+    return `Error: ${redact(error instanceof Error ? error.message : "Repository tool failed.")}`;
   }
 }

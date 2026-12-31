@@ -29,7 +29,7 @@ For the existing GitHub App:
 8. Under **Repository access**, confirm the target repository is selected. If the App is configured for selected repositories, add the intended repository and save.
 9. Return to Dokter Repo and use **Refresh** in Repository Pulse. Reconnect GitHub only if the existing authorization still does not reflect the approved installation permissions.
 
-The Issues card calls the repository-scoped `GET /repos/{owner}/{repo}/issues` endpoint. GitHub's `issues=read` response header identifies the missing permission. Pull Requests and Recent Commits are fetched independently and remain visible when Issues permission is missing. The API handler preserves GitHub's safe error details and request ID without exposing the access token.
+The Issues card calls the repository-scoped `GET /repos/{owner}/{repo}/issues` endpoint. GitHub's `issues=read` response header identifies the missing permission. Pull Requests and Recent Commits are fetched independently and remain visible when Issues permission is missing. The API handler preserves GitHub's safe error details and request ID without exposing the access token. The Activity UI displays a short warning for partial failures; expand **Technical details and required permissions** to see the endpoint error, HTTP status, and exact App permission. A failed endpoint is shown as unavailable (`—`), never as zero issues/PRs/commits.
 
 ## Repository Pulse counts and HTTP 422
 

@@ -108,10 +108,11 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
     const readPart = async (path: string) => {
       try {
         const result = await ghWithMeta<unknown>(token, path);
-        return { value: result.data, headers: result.headers, error: null as string | null };
+        return { value: result.data, headers: result.headers, error: null as string | null, status: result.status };
       } catch (reason) {
         const message = reason instanceof Error ? reason.message : "Unknown GitHub API error";
-        return { value: null, headers: null as Headers | null, error: message };
+        const status = reason instanceof ProviderError ? reason.status : undefined;
+        return { value: null, headers: null as Headers | null, error: message, status };
       }
     };
 

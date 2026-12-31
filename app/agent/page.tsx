@@ -231,7 +231,7 @@ export default function AgentPage() {
         setBranches(next);
         setBranch((next.find((b) => b.name === repos.find((r) => r.name === repo)?.branch) ?? next[0])?.name ?? "");
       })
-      .catch(report);
+      .catch((reason: unknown) => { if (!stale) report(reason); });
     return () => { stale = true; };
   }, [repo, repos, report]);
 
@@ -298,13 +298,13 @@ export default function AgentPage() {
           }
           setEvents((current) => {
             if (event.state === "active") {
-              return [...current.map((item) => item.state === "active" ? { ...item, state: "done" as const } : item), {
-                id: `event-${++sequence.current}`, text: event.text, state: "active" as const,
-              }];
+              return [...current, { id: `event-${++sequence.current}`, text: event.text, state: "active" as const }];
             }
-            const index = current.findLastIndex((item) => item.state === "active");
+            // Concurrent read-only tools complete out of order. Match the exact
+            // active label instead of incorrectly closing the most recent tool.
+            const index = current.findLastIndex((item) => item.state === "active" && item.text === event.text);
             if (index < 0) return [...current, { id: `event-${++sequence.current}`, text: event.text, state: event.state ?? "done" }];
-            return current.map((item, itemIndex) => itemIndex === index ? { ...item, text: event.text, state: event.state ?? "done" } : item);
+            return current.map((item, itemIndex) => itemIndex === index ? { ...item, state: event.state ?? "done" } : item);
           });
         } else if (event.type === "changes") {
           let data: unknown;
@@ -365,7 +365,7 @@ export default function AgentPage() {
       </div>
       <div className="agent-config-grid grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <label className="block min-w-0"><span className="mb-2 block text-[13px] font-medium text-slate-300">Repository</span>
-          <select aria-label="Repository" value={repo} disabled={busy} onChange={(e) => { setRepo(e.target.value); newConversation(); }} className={field}>
+          <select aria-label="Repository" value={repo} disabled={busy} onChange={(e) => { setBranches([]); setBranch(""); setRepo(e.target.value); newConversation(); }} className={field}>
             <option value="">Choose repository</option>{repos.map((r) => <option key={r.name} value={r.name}>{r.name}</option>)}
           </select>
         </label>
