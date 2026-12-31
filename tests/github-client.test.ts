@@ -56,3 +56,47 @@ test("GitHub 422 validation errors identify the failing endpoint without exposin
     );
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("GitHub detailed 422 errors preserve endpoint, field errors, documentation URL and request ID with token redaction", async () => {
+  const secret = "ghp_very_sensitive_test_token_12345678901234567890";
+  globalThis.fetch = async () => Response.json({
+    message: `Validation Failed for ${secret}`,
+    errors: [{ resource: "Search", field: "q", code: "invalid", message: `bad qualifier ${secret}` }],
+    documentation_url: "https://docs.github.com/rest/search/search#search-issues-and-pull-requests",
+  }, { status: 422, headers: { "x-github-request-id": "ABCD:1234:5678" } });
+  try {
+    await assert.rejects(
+      () => gh(secret, "/search/issues?q=repo%3Aowner%2Frepo+is%3Aissue"),
+      (error: unknown) => error instanceof Error &&
+        error.message.includes("GET /search/issues") &&
+        error.message.includes("HTTP 422") &&
+        error.message.includes("field=q") &&
+        error.message.includes("https://docs.github.com/rest/search/search") &&
+        error.message.includes("ABCD:1234:5678") &&
+        !error.message.includes(secret),
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("GitHub list responses expose Link pagination metadata without exposing auth headers", async () => {
+  const { ghWithMeta } = await import("../lib/github/client");
+  globalThis.fetch = async (_input, init) => {
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("authorization"), "Bearer test-github-token-meta");
+    return Response.json([{ number: 1 }], {
+      headers: { link: '<https://api.github.com/repos/owner/repo/issues?page=2>; rel="next", <https://api.github.com/repos/owner/repo/issues?page=5>; rel="last"' },
+    });
+  };
+  try {
+    const response = await ghWithMeta("test-github-token-meta", "/repos/owner/repo/issues?state=open&per_page=100");
+    assert.deepEqual(response.data, [{ number: 1 }]);
+    assert.match(response.headers.get("link") ?? "", /rel="next"/);
+    assert.equal(response.status, 200);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

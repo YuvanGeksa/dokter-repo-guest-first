@@ -183,7 +183,7 @@ export default function AgentPage() {
     setCatalogBusy(true);
     setCatalogError("");
     try {
-      const data = await post("/api/ai", { action: "models", ...(target ? { provider: target } : {}) });
+      const data = await post("/api/ai", { action: "models", ...(target ? { provider: target, refresh: true } : {}) });
       if (data.providers) {
         setCatalog((current) => {
           if (target) return { ...current, [target]: data.providers[target] };
@@ -389,12 +389,12 @@ export default function AgentPage() {
       </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400"><span className="inline-flex items-center gap-1.5"><GitBranch size={13}/>{branch || "No branch selected"}</span>
-          {provider === "auto" ? <span>Automatic checks saved providers for a model that passes the repository tool-calling check.</span> : <span>{selectedCatalog?.connected ? `${selectedCatalog.models.length} tool-compatible models discovered` : "Provider key is not connected."}</span>}
+          {provider === "auto" ? <span>Automatic routing uses configured provider keys; Gemini is pinned to Gemini 3.5 Flash-Lite.</span> : <span>{selectedCatalog?.connected ? provider === "gemini" ? `${selectedCatalog.models.length ? "Gemini 3.5 Flash-Lite is available to this API key" : "Gemini 3.5 Flash-Lite is unavailable to this API key"}; project quota is still checked at runtime.` : `${selectedCatalog.models.length} tool-compatible models discovered` : "Provider key is not connected."}</span>}
         </div>
         {provider !== "auto" && !selectedCatalog?.connected && <Link href="/settings" className="inline-flex items-center gap-1 text-indigo-200 hover:text-white">Connect in Settings <ArrowUpRight size={12}/></Link>}
       </div>
-      {provider !== "auto" && catalogBusy && <p role="status" className="mt-3 text-xs text-slate-300">Discovering models and checking repository tool compatibility. This can take a little while.</p>}
-      {provider !== "auto" && selectedCatalog?.connected && selectedCatalog.loaded && selectedCatalog.models.length === 0 && !selectedCatalog.error && !catalogBusy && <p role="status" className="mt-3 text-xs text-amber-100">No verified model currently supports the repository tools for this provider key.</p>}
+      {provider !== "auto" && catalogBusy && <p role="status" className="mt-3 text-xs text-slate-300">{provider === "gemini" ? "Checking only Gemini 3.5 Flash-Lite. This check does not generate tokens or confirm remaining project quota." : "Discovering models and checking repository tool compatibility."}</p>}
+      {provider !== "auto" && selectedCatalog?.connected && selectedCatalog.loaded && selectedCatalog.models.length === 0 && !selectedCatalog.error && !catalogBusy && <p role="status" className="mt-3 text-xs text-amber-100">{provider === "gemini" ? "Gemini 3.5 Flash-Lite is not available to this API key. Check the project model access and Google AI Studio quota." : "No model currently passed the repository tool-compatibility checks for this provider key."}</p>}
       {provider !== "auto" && selectedCatalog?.error && <p role="status" className="mt-3 rounded-lg border border-amber-200/15 bg-amber-200/[.05] px-3 py-2 text-xs text-amber-100">Model discovery failed: {selectedCatalog.error} Use Refresh models to retry.</p>}
 
       {catalogError && <p role="status" className="mt-2 text-xs text-amber-100">{catalogError}</p>}

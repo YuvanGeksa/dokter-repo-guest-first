@@ -48,7 +48,7 @@ The most important change is the repository write trust boundary: the browser ca
 | Authorized repository list and repository APIs | Implemented in code; live unverified | Repository list derives from visible GitHub App installations. New `hasInstalledRepositoryAccess()` checks each selected repository against paginated installation repository lists before repository reads, agent work, proposal approval or writes. Pagination is intentionally bounded at 20 pages of 100 and fails closed above that. |
 | Repository explorer / read context | Partially implemented | Branches, tree, blobs and commit history plus bounded agent read/search tools exist. No full-text GitHub search API, CI workflow/log reader or complete repository intelligence dashboard. |
 | Agent loop / provider adapters | Partially implemented | Gemini, OpenAI-compatible, DeepSeek and Anthropic adapters are registered. Iterations are capped at 8 turns, tool calls at 8 total, and the run has a time budget. Capability checks are regex/model-family heuristics, not a complete live capability registry with guaranteed context-window metadata. |
-| Gemini Flash default direction and automatic/manual routing | Partial | Model catalogue is fetched from providers and deterministic routing prefers Gemini. Exact model capabilities, quota and current default model availability were not live verified. Manual mode does not intentionally fall back to another provider. |
+| Gemini model selection and automatic/manual routing | Implemented in source; live provider unverified | Gemini is pinned to `gemini-3.5-flash-lite` only. Discovery verifies only that model with `models.get`; automatic mode can try another configured provider only when its key exists. Actual project quota and live tool-call execution remain unverified. |
 | Diff review / explicit approval | Implemented in code; live unverified | UI asks for an explicit approval action and displays the proposed changes. Server-side proposal and receipt binding are described below. No browser-controlled file contents are accepted by the commit action. |
 | Commit to a working branch | Implemented in code; live unverified | Changes are created from the immutable reviewed base into a random `dokter-repo/*` branch. The original/source branch is not updated. GitHub write permissions and real API behavior were not exercised. |
 | Pull Request creation | Implemented in code; live unverified | Validates source branch head, target branch existence, target branch name, and proposal state before opening PR. Real PR creation was not exercised. |
@@ -200,7 +200,7 @@ The test runner now uses the already-declared TypeScript dependency and Node's b
 This continuation addresses the Agent page issues reported from the deployed guest workspace:
 
 - **Agent responsive layout:** the app's main content column is now a named inline-size container. Agent configuration and Repository activity grids respond to the space left after the desktop sidebar, rather than the browser viewport alone. This prevents desktop breakpoints from forcing too many columns into a narrower content region, including when mobile Chrome requests the desktop site.
-- **Gemini model discovery:** `apiModelId()` now accepts the canonical `name` value (for example, `models/<model-id>`) when Google's model-list response omits `baseModelId`. It strips the resource prefix and validates the resulting ID before probing function calling.
+- **Historical Gemini model discovery (superseded 2026-12-31):** the prior multi-model implementation parsed model-list `name` values and probed candidate models. The current single-model policy no longer lists the catalogue or probes alternatives; it checks only `gemini-3.5-flash-lite` with `models.get`.
 - **Automatic-provider diagnostics:** when configured providers return no model that passes the repository tool-calling check, the error now identifies which provider returned an empty compatible-model list. The Agent settings UI distinguishes saved API keys from confirmed working models and warns when a key has no compatible discovered models.
 - **GitHub permission diagnostics:** repository 403 errors now prefer GitHub's `X-Accepted-GitHub-Permissions` header when present. Fallback messages distinguish Contents, Issues, Pull requests, and installation Metadata access instead of labelling every repository 403 as missing Contents access.
 - **Repository activity resilience:** pull requests, issues, commits, and counts load independently. A missing permission for one card no longer hides successful results from the other cards; unavailable counts are displayed as unknown rather than incorrectly shown as zero.
@@ -277,3 +277,66 @@ This update records the targeted changes applied to the uploaded `dokter-repo-fi
 - A source transpilation scan passed for **71 `.ts` / `.tsx` files with 0 syntax diagnostics**. This is syntax verification, not a semantic project typecheck.
 - The full test aggregator was attempted but stops at the missing `zod` package because `npm ci` could not complete. The standard `npm test` command is therefore not verified end-to-end.
 - No live Gemini, GitHub, Supabase, or Vercel credentials were used. Live provider outage behavior, actual GitHub 422 source, viewport rendering and deployed-source parity remain external verification items.
+
+## 13. Phase 2 — Gemini Free Tier, Agent routing, and GitHub Repository Pulse — 2026-12-31
+
+This phase supersedes the Gemini-discovery and Repository Pulse implementation details in Section 12. The Agent page layout was already fixed in the uploaded source and was not redesigned in this phase; the only Agent page changes are model-status copy and the targeted refresh request.
+
+### Gemini model registry and quota behavior
+
+- Superseded on 2026-12-31 by the single-model Gemini policy below: only `gemini-3.5-flash-lite` is exposed for Gemini Agent use. Earlier multi-model candidates are no longer selectable or eligible for automatic fallback.
+- Discovery performs one `GET /v1beta/models/gemini-3.5-flash-lite` and checks `generateContent` support for that exact model. It no longer calls `models.list`, retrieves the broad Gemini catalogue, or probes alternatives. The result is deduplicated in-process and cached for 30 minutes; the model GET itself is cached for 10 minutes. A Vercel cold start may repeat one non-generative model GET, not generation probes. Refresh invalidates only this model/key check and the corresponding discovery cache.
+- Function-calling support in the registry is marked as documented rather than claiming a live probe for every key. The explicit provider diagnostic can execute a real function-call / function-response round trip. During Agent execution, the Gemini adapter validates returned function-call structure, names/IDs, tool responses, finish reasons, and required thought signatures (for models that require them) before tool results are accepted. Compatibility success observed during a real round trip is cached in-process.
+- HTTP handling parses Google `QuotaFailure` and `RetryInfo` details, metric/ID/dimensions/limit values, `Retry-After`, and request IDs. It distinguishes RPM, input TPM, daily quota, explicit zero quota, and unknown scope. Multiple quota violations are classified by their strongest applicable limit. Temporary 408/5xx and known temporary RPM/TPM failures get at most two retries with bounded exponential jitter; permanent/zero/daily and unclassified 429 responses are not retried against the same quota. Long retry windows are surfaced rather than retried early.
+- Superseded on 2026-12-31: Gemini has no in-provider model fallback. Automatic routing may try another configured AI provider only when its API key is saved; manual selection never switches models/providers.
+- Confirmed zero/daily quota blocks are recorded against the existing `rate_limits` table for 24 hours using a one-way digest of the API key. No raw API key is stored and no schema migration is added. This circuit breaker avoids retrying known-exhausted project/model quotas across Vercel cold starts. If Google does not report a scope, the cache conservatively suppresses the project rather than repeatedly trying other models.
+- The reported `generate_content_free_tier_input_token_count` with a limit of `0` is now classified as a zero-quota condition and is not retried. Its quota dimension/model ID determines whether the block applies to one model or the project. Dokter Repo never enables billing.
+
+### GitHub Repository Pulse
+
+- The two Search API requests for issue/PR counts have been removed. Pulse now reads open Pull Requests, open issue/PR records, and recent commits from three repository-scoped REST endpoints in parallel. Issues returned by GitHub are filtered to exclude PR records.
+- Each endpoint result is independent. A 403 on Issues does not erase successful Pull Requests or commits; a failure does not become an empty list or a zero count. The `Link` header is used to determine whether the first page is complete. If more pages exist, the exact count is `null`/unavailable; the implementation does not fetch every issue/PR merely to construct a count. At most 100 items are read per list endpoint and five commits are requested.
+- GitHub errors now retain safe `message`, structured `errors` (`resource`, `field`, `code`, `message`), allowlisted documentation URL, method/endpoint, HTTP status, and request ID. Authorization/token headers and credential patterns are redacted. The `X-Accepted-GitHub-Permissions` header is used when provided; otherwise `/issues` and `/search/issues` 403s explain the separate **Issues: Read-only** permission requirement.
+- The historical HTTP 422 report did not include GitHub's response `errors` array or request ID in the supplied report, so the precise rejected field cannot be proven retrospectively. The identified design defect was reliance on `/search/issues` with repository qualifiers for count cards. Repository-scoped list endpoints remove this Search API dependency. `SETUP_GITHUB.md` documents that the target repository must be accessible to the authenticated installation and explains that a repository-scoped endpoint 422 still requires its detailed response/request ID for narrower diagnosis.
+- The source code cannot grant the GitHub App Issues permission. An App owner must set Repository permissions → Issues → Read-only, save, then approve the updated permission on the existing installation and confirm the target repository is selected. The exact steps are in `SETUP_GITHUB.md`.
+
+### Files modified in this phase
+
+- Agent/API: `app/agent/page.tsx`, `app/api/agent/route.ts`, `app/api/ai/route.ts`.
+- GitHub API/UI: `app/api/github/route.ts`, `components/agent-workspace-panels.tsx`, `lib/github/client.ts`, `lib/github/repository-activity.ts`.
+- Gemini/provider routing: `lib/ai/providers/gemini.ts`, `lib/ai/providers/http.ts`, `lib/ai/providers/registry.ts`, `lib/ai/router.ts`.
+- Tests: `tests/gemini.test.ts`, `tests/provider-error.test.ts`, `tests/router.test.ts`, `tests/github-client.test.ts`, `tests/repository-activity.test.ts`.
+- Documentation: `README.md`, `SETUP_GITHUB.md`, `IMPLEMENTATION_STATUS.md`.
+
+No migration, environment-variable rename, paid billing dependency, or Agent layout/CSS change was introduced in this phase. Existing Supabase ownership, encrypted BYOK, GitHub installation access, approval receipts, atomic consumption, branch/SHA validation, protected paths, and proposal-only GitHub writes remain in place.
+
+### Verification results in this environment
+
+- Focused automated tests: **51 passed, 0 failed** across Gemini discovery/manual validation/function-call diagnostics, provider quota/retry classification, router fallback, GitHub 403/422 parsing, credential redaction, and Repository Pulse partial-data/count behavior. These ran with Node.js 22.16.0, the globally installed TypeScript compiler, and a temporary `server-only` test shim because the project dependency installation did not complete.
+- TypeScript syntax transpilation: **69 `.ts` / `.tsx` files, 0 syntax diagnostics** using the globally installed TypeScript compiler. This confirms syntax only; it is not a substitute for `npm run typecheck`.
+- `npm ci --no-audit --no-fund`: **did not complete**; installation timed out, leaving dependencies unavailable. The partially created `node_modules` directory is not included in the deliverable archive.
+- `npm run lint`: **not run to completion** — `eslint: not found` because dependencies are missing.
+- `npm run typecheck`: **not clean / blocked** — TypeScript started, but the dependency tree and declarations (`react`, `next`, `lucide-react`, `@supabase/*`, `zod`, Node types, etc.) are missing; the resulting cascade cannot be treated as a valid project typecheck.
+- `npm test`: **blocked** — the test runner stops before the suite because `zod` is not installed.
+- `npm run build`: **blocked** — `next: not found` because dependencies are missing.
+- Live Google API, GitHub App installation permission, Supabase, and Vercel deployment checks were not performed; no user credentials were available. Official Google documentation and API model-catalog behavior were reviewed, but Free Tier quota and function-calling round-trip success have not been live-verified for the user's API key.
+
+**Release status:** the targeted implementation and focused mocked regression suite are complete. A clean dependency installation and the four standard project commands, followed by live Google/GitHub/Supabase checks, are still required before claiming a clean build or production readiness.
+
+
+### Gemini single-model policy update — 2026-12-31
+
+- Gemini Agent model selection is now restricted to exactly `gemini-3.5-flash-lite` (`GEMINI_PRIMARY_MODEL`). Other Gemini IDs, including Pro, Flash, preview, and older Flash-Lite variants, are not exposed as choices or automatic fallbacks.
+- Gemini discovery uses `GET /v1beta/models/gemini-3.5-flash-lite` and checks `generateContent` support for that exact model. It no longer calls `models.list`, retrieves the broad Gemini catalogue, or probes alternative models. Discovery does not issue generation requests.
+- Automatic routing can move from Gemini to another provider only if that provider has a saved key. There is no fallback to another Gemini model. Explicit/manual Gemini selection remains pinned and does not silently switch providers or models.
+- OpenAI, Anthropic, and DeepSeek registry, model discovery, and selection logic remain unchanged.
+- Documentation basis: [Google model page](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite) documents the stable ID, Free Tier standard input/output, and function calling. Google Free Tier eligibility and actual quota remain project-specific; this change does not establish the user's project quota or perform a live authenticated generation test.
+- The previous multi-model Gemini Free Tier allowlist described earlier in this file is superseded by this single-model policy.
+
+
+### Gemini single-model follow-up verification — 2026-12-31
+
+- The API-key save/authentication check in `lib/ai/providers/validate.ts` now calls `GET /v1beta/models/gemini-3.5-flash-lite` directly; it no longer requests `/models?pageSize=1`. Settings validation, model discovery, and manual selection therefore address the same sole Gemini model.
+- The focused Gemini, provider-router, provider-diagnostics, and quota/retry tests were rerun after this follow-up: **37 passed, 0 failed**. The diagnostics test also asserts that no Gemini model-catalogue URL is requested.
+- A syntax-only transpilation scan passed for **69 TypeScript/TSX files with 0 diagnostics**. Full lint, semantic typecheck, full test aggregator, and Next.js build remain unverified because the dependency installation did not complete (`zod`, Next.js, ESLint, and project declarations are unavailable in this environment).
+- No OpenAI, Anthropic, or DeepSeek model registry/default behavior was changed.

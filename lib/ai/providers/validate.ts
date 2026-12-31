@@ -2,7 +2,7 @@ import "server-only";
 import type { ProviderId } from "./types";
 
 const endpoints: Record<ProviderId, (key: string) => [string, Record<string, string>]> = {
-  gemini: (key) => ["https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", { "x-goog-api-key": key }],
+  gemini: (key) => ["https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite", { "x-goog-api-key": key }],
   openai: (key) => ["https://api.openai.com/v1/models", { authorization: `Bearer ${key}` }],
   anthropic: (key) => ["https://api.anthropic.com/v1/models?limit=1", { "x-api-key": key, "anthropic-version": "2023-06-01" }],
   deepseek: (key) => ["https://api.deepseek.com/models", { authorization: `Bearer ${key}` }],

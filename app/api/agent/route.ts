@@ -1,15 +1,18 @@
 import { NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { runAgent } from "@/lib/agent/run";
 import type { RepoContext } from "@/lib/agent/tools";
 import { canonicalizeChanges, hashCanonicalChanges } from "@/lib/agent/proposals";
 import { ProviderError, describeProviderError } from "@/lib/ai/providers/http";
 import { adapters, isUsable, toolCapable, type Usable } from "@/lib/ai/providers/registry";
-import { listToolModels, resolveManualModel, routeAuto } from "@/lib/ai/router";
+import { routeAuto, validateExplicitModel } from "@/lib/ai/router";
+import { GEMINI_FREE_TIER_MODELS } from "@/lib/ai/providers/gemini";
 import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { gh } from "@/lib/github/client";
 import { hasInstalledRepositoryAccess } from "@/lib/github/access";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { fail, handle } from "@/lib/http/guard";
 
 export const maxDuration = 300;
@@ -23,6 +26,43 @@ const schema = z.object({
   instruction: z.string().trim().min(1).max(8000),
 }).strict();
 const open = (row: { ciphertext: string; iv: string; auth_tag: string }) => decryptApiKey({ ciphertext: row.ciphertext, iv: row.iv, authTag: row.auth_tag });
+const QUOTA_BLOCK_TTL_MS = 24 * 60 * 60_000;
+
+function geminiQuotaBucket(key: string, scope: "project" | "model", model?: string) {
+  const keyDigest = createHash("sha256").update(key).digest("hex").slice(0, 16);
+  return scope === "model" && model
+    ? `quota:gemini:${keyDigest}:model:${model}`
+    : `quota:gemini:${keyDigest}:project`;
+}
+
+async function readGeminiQuotaBlocks(db: ReturnType<typeof createSupabaseAdminClient>, userId: string, key: string) {
+  const buckets = [
+    geminiQuotaBucket(key, "project"),
+    ...GEMINI_FREE_TIER_MODELS.map((model) => geminiQuotaBucket(key, "model", model.id)),
+  ];
+  const { data, error } = await db.from("rate_limits").select("bucket,window_start").eq("user_id", userId).in("bucket", buckets);
+  if (error) return { projectBlocked: false, blockedModels: [] as string[] };
+  const active = new Set((data ?? []).filter((row) => {
+    const timestamp = Date.parse(row.window_start);
+    return Number.isFinite(timestamp) && Date.now() - timestamp < QUOTA_BLOCK_TTL_MS;
+  }).map((row) => row.bucket));
+  return {
+    projectBlocked: active.has(geminiQuotaBucket(key, "project")),
+    blockedModels: GEMINI_FREE_TIER_MODELS.filter((model) => active.has(geminiQuotaBucket(key, "model", model.id))).map((model) => model.id),
+  };
+}
+
+async function persistGeminiQuotaBlock(db: ReturnType<typeof createSupabaseAdminClient>, userId: string, key: string, error: ProviderError) {
+  if (error.quota?.kind !== "zero_quota" && error.quota?.kind !== "daily_quota") return;
+  const scope = error.quota.scope === "model" && error.model ? "model" : "project";
+  const bucket = geminiQuotaBucket(key, scope, error.model);
+  await db.from("rate_limits").upsert({
+    user_id: userId,
+    bucket,
+    window_start: new Date().toISOString(),
+    hits: 1,
+  }, { onConflict: "user_id,bucket" });
+}
 
 export const POST = handle("agent", 10, async (body, { userId, db }) => {
   const parsed = schema.safeParse(body);
@@ -46,10 +86,17 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
   }
   const explicitKey = model !== "auto" && isUsable(provider) ? keys[provider] : undefined;
   if (model !== "auto" && !explicitKey) return fail(`No ${provider} API key is saved. Add it in Settings first.`, 400);
+  const geminiQuotaBlocks = keys.gemini
+    ? await readGeminiQuotaBlocks(db, userId, keys.gemini)
+    : { projectBlocked: false, blockedModels: [] as string[] };
+  if (model !== "auto" && provider === "gemini" && explicitKey) {
+    if (geminiQuotaBlocks.projectBlocked || (id !== "auto" && geminiQuotaBlocks.blockedModels.includes(id))) {
+      return fail("A previous request confirmed that this Gemini project/model has exhausted its Free Tier quota. Dokter Repo suppressed another request; check Google AI Studio or choose another configured provider/model.", 429);
+    }
+  }
   if (model !== "auto" && explicitKey && isUsable(provider)) {
-    const available = await listToolModels(provider, explicitKey);
     try {
-      id = resolveManualModel(provider, id, available);
+      id = await validateExplicitModel(provider, id, explicitKey);
     } catch (reason) {
       return fail(reason instanceof Error ? reason.message : "The selected provider model is unavailable.", reason instanceof ProviderError ? reason.status : 404);
     }
@@ -87,7 +134,13 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
       };
       try {
         if (model === "auto") {
-          await routeAuto(keys, run);
+          await routeAuto(keys, run, {
+            blockedGeminiModels: geminiQuotaBlocks.blockedModels,
+            geminiProjectBlocked: geminiQuotaBlocks.projectBlocked,
+            onGeminiQuotaBlock: (quotaError) => keys.gemini
+              ? persistGeminiQuotaBlock(db, userId, keys.gemini, quotaError)
+              : undefined,
+          });
         } else {
           const selectedProvider = provider as Usable;
           const selectedKey = keys[selectedProvider];
@@ -95,6 +148,9 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
           await run(selectedProvider, id, selectedKey);
         }
       } catch (error) {
+        if (error instanceof ProviderError && error.provider === "gemini" && keys.gemini) {
+          await persistGeminiQuotaBlock(db, userId, keys.gemini, error).catch(() => undefined);
+        }
         if (!(error instanceof ProviderError)) console.error("Agent failed with an unexpected error type.");
         send("error", describeProviderError(error));
       }

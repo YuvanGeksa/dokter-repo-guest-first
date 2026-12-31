@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { adapters } from "../lib/ai/providers/registry";
-import { listToolModels, resolveManualModel, routeAuto } from "../lib/ai/router";
+import { listToolModels, resolveManualModel, routeAuto, validateExplicitModel } from "../lib/ai/router";
 import { ProviderError } from "../lib/ai/providers/http";
 
 function installToolProbe(provider: "openai" | "anthropic" | "deepseek") {
@@ -19,7 +19,7 @@ test("automatic provider routing falls back only after a retryable provider fail
   const oldGemini = adapters.gemini.listModels;
   const oldOpenAI = adapters.openai.listModels;
   const restoreOpenAIProbe = installToolProbe("openai");
-  adapters.gemini.listModels = async () => ["gemini-3.8-flash"];
+  adapters.gemini.listModels = async () => ["gemini-3.5-flash-lite"];
   adapters.openai.listModels = async () => ["gpt-4.1-mini"];
   const attempted: string[] = [];
   try {
@@ -29,7 +29,7 @@ test("automatic provider routing falls back only after a retryable provider fail
       return provider;
     });
     assert.equal(result, "openai");
-    assert.deepEqual(attempted, ["gemini:gemini-3.8-flash", "openai:gpt-4.1-mini"]);
+    assert.deepEqual(attempted, ["gemini:gemini-3.5-flash-lite", "openai:gpt-4.1-mini"]);
   } finally {
     adapters.gemini.listModels = oldGemini;
     adapters.openai.listModels = oldOpenAI;
@@ -40,7 +40,7 @@ test("automatic provider routing falls back only after a retryable provider fail
 test("automatic routing respects the existing priority when Gemini and Claude keys are both saved", async () => {
   const oldGemini = adapters.gemini.listModels;
   const oldAnthropic = adapters.anthropic.listModels;
-  adapters.gemini.listModels = async () => ["gemini-3.8-flash"];
+  adapters.gemini.listModels = async () => ["gemini-3.5-flash-lite"];
   adapters.anthropic.listModels = async () => ["claude-sonnet-example"];
   let selected = "";
   try {
@@ -48,8 +48,8 @@ test("automatic routing respects the existing priority when Gemini and Claude ke
       selected = `${provider}:${model}`;
       return selected;
     });
-    assert.equal(result, "gemini:gemini-3.8-flash");
-    assert.equal(selected, "gemini:gemini-3.8-flash");
+    assert.equal(result, "gemini:gemini-3.5-flash-lite");
+    assert.equal(selected, "gemini:gemini-3.5-flash-lite");
   } finally {
     adapters.gemini.listModels = oldGemini;
     adapters.anthropic.listModels = oldAnthropic;
@@ -59,12 +59,12 @@ test("automatic routing respects the existing priority when Gemini and Claude ke
 test("automatic routing does not silently switch after authentication or model configuration errors", async () => {
   const oldGemini = adapters.gemini.listModels;
   const oldOpenAI = adapters.openai.listModels;
-  adapters.gemini.listModels = async () => ["gemini-3.8-flash"];
+  adapters.gemini.listModels = async () => ["gemini-3.5-flash-lite"];
   adapters.openai.listModels = async () => ["gpt-4.1-mini"];
   let openAIAttempts = 0;
   try {
     await assert.rejects(routeAuto({ gemini: "gemini-test-key-second", openai: "openai-test-key-second" }, async (provider) => {
-      if (provider === "gemini") throw new ProviderError("invalid configuration", 400, false, { provider, model: "gemini-3.8-flash" });
+      if (provider === "gemini") throw new ProviderError("invalid configuration", 400, false, { provider, model: "gemini-3.5-flash-lite" });
       openAIAttempts++;
       return provider;
     }), (error: unknown) => error instanceof ProviderError && error.provider === "gemini" && error.status === 400);
@@ -152,5 +152,129 @@ test("automatic routing explains when configured models fail the repository tool
     );
   } finally {
     adapters.gemini.listModels = oldGemini;
+  }
+});
+
+
+test("automatic Gemini routing never tries another Gemini model after the single model is quota-blocked", async () => {
+  const oldGemini = adapters.gemini.listModels;
+  const oldOpenAI = adapters.openai.listModels;
+  const restoreOpenAIProbe = installToolProbe("openai");
+  adapters.gemini.listModels = async () => ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"];
+  adapters.openai.listModels = async () => ["gpt-4.1-mini"];
+  const attempted: string[] = [];
+  try {
+    const result = await routeAuto({ gemini: "gemini-model-quota-fallback-key-11", openai: "openai-model-quota-fallback-key-11" }, async (provider, model) => {
+      attempted.push(`${provider}:${model}`);
+      if (provider === "gemini") {
+        throw new ProviderError("model quota zero", 429, false, {
+          provider, model,
+          quota: { kind: "zero_quota", scope: "model", limit: "0" },
+          fallbackEligible: true,
+        });
+      }
+      return provider;
+    });
+    assert.equal(result, "openai");
+    assert.deepEqual(attempted, ["gemini:gemini-3.5-flash-lite", "openai:gpt-4.1-mini"]);
+  } finally {
+    adapters.gemini.listModels = oldGemini;
+    adapters.openai.listModels = oldOpenAI;
+    restoreOpenAIProbe();
+  }
+});
+
+
+test("automatic Gemini routing skips remaining Gemini models after project-wide daily quota and tries only configured providers", async () => {
+  const oldGemini = adapters.gemini.listModels;
+  const oldOpenAI = adapters.openai.listModels;
+  const restoreOpenAIProbe = installToolProbe("openai");
+  adapters.gemini.listModels = async () => ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"];
+  adapters.openai.listModels = async () => ["gpt-4.1-mini"];
+  const attempted: string[] = [];
+  try {
+    const result = await routeAuto({ gemini: "gemini-project-quota-key-12", openai: "openai-configured-fallback-key-12" }, async (provider, model) => {
+      attempted.push(`${provider}:${model}`);
+      if (provider === "gemini") {
+        throw new ProviderError("project quota exhausted", 429, false, {
+          provider, model,
+          quota: { kind: "daily_quota", scope: "project" },
+          fallbackEligible: true,
+        });
+      }
+      return provider;
+    });
+    assert.equal(result, "openai");
+    assert.deepEqual(attempted, ["gemini:gemini-3.5-flash-lite", "openai:gpt-4.1-mini"]);
+  } finally {
+    adapters.gemini.listModels = oldGemini;
+    adapters.openai.listModels = oldOpenAI;
+    restoreOpenAIProbe();
+  }
+});
+
+
+test("automatic routing skips the known blocked Gemini model without trying another Gemini model", async () => {
+  const oldGemini = adapters.gemini.listModels;
+  const oldOpenAI = adapters.openai.listModels;
+  const restoreOpenAIProbe = installToolProbe("openai");
+  adapters.gemini.listModels = async () => ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"];
+  adapters.openai.listModels = async () => ["gpt-4.1-mini"];
+  const attempted: string[] = [];
+  try {
+    const result = await routeAuto({ gemini: "gemini-persistently-blocked-key-13", openai: "openai-persistently-blocked-fallback-key-13" }, async (provider, model) => {
+      attempted.push(`${provider}:${model}`);
+      return provider;
+    }, { blockedGeminiModels: ["gemini-3.5-flash-lite"] });
+    assert.equal(result, "openai");
+    assert.deepEqual(attempted, ["openai:gpt-4.1-mini"]);
+  } finally {
+    adapters.gemini.listModels = oldGemini;
+    adapters.openai.listModels = oldOpenAI;
+    restoreOpenAIProbe();
+  }
+});
+
+
+test("manual Gemini validation checks the selected model only and never silently changes it", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = async (input) => {
+    requests.push(String(input));
+    return Response.json({ name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] });
+  };
+  try {
+    const key = "gemini-manual-explicit-model-key-14";
+    const selected = await validateExplicitModel("gemini", "gemini-3.5-flash-lite", key);
+    assert.equal(selected, "gemini-3.5-flash-lite");
+    assert.equal(requests.length, 1);
+    assert.match(requests[0], /\/models\/gemini-3.5-flash-lite$/);
+    await assert.rejects(validateExplicitModel("gemini", "gemini-3.8-pro", key), /only Gemini 3.5 Flash-Lite/);
+    await assert.rejects(validateExplicitModel("gemini", "gemini-3.1-flash-lite", key), /only Gemini 3.5 Flash-Lite/);
+    assert.equal(requests.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("manual non-Gemini selection verifies only that selected model on a cold instance", async () => {
+  const originalList = adapters.openai.listModels;
+  const originalGenerate = adapters.openai.generate;
+  let generationCalls = 0;
+  adapters.openai.listModels = async () => { throw new Error("full catalog must not be requested for a manual selection"); };
+  adapters.openai.generate = async ({ messages }) => {
+    generationCalls++;
+    return messages.some((message) => message.role === "tool")
+      ? { content: "OK", toolCalls: [], replay: {} }
+      : { content: "", toolCalls: [{ id: "selected-model-check", name: "dokter_repo_tool_compatibility_check", arguments: {} }], replay: { role: "assistant" } };
+  };
+  try {
+    const selected = await validateExplicitModel("openai", "gpt-4.1-mini", "manual-single-model-check-key-15");
+    assert.equal(selected, "gpt-4.1-mini");
+    assert.equal(generationCalls, 2);
+  } finally {
+    adapters.openai.listModels = originalList;
+    adapters.openai.generate = originalGenerate;
   }
 });

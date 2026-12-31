@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { ProviderError } from "@/lib/ai/providers/http";
-import { gh } from "@/lib/github/client";
+import { gh, ghWithMeta } from "@/lib/github/client";
+import { assembleRepositoryPulse } from "@/lib/github/repository-activity";
 import { hasInstalledRepositoryAccess, listInstalledRepositories } from "@/lib/github/access";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { fail, handle } from "@/lib/http/guard";
@@ -92,61 +93,24 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
   const base = `/repos/${q.repo}`;
   if (q.op === "branches") return json({ branches: (await gh(token, `${base}/branches?per_page=100`)).map((b: { name: string; commit: { sha: string } }) => ({ name: b.name, sha: b.commit.sha })) });
   if (q.op === "overview") {
-    const warnings: string[] = [];
-    const readPart = async (label: string, path: string) => {
+    const readPart = async (path: string) => {
       try {
-        return { value: await gh(token, path), error: null as string | null };
+        const result = await ghWithMeta<unknown>(token, path);
+        return { value: result.data, headers: result.headers, error: null as string | null };
       } catch (reason) {
         const message = reason instanceof Error ? reason.message : "Unknown GitHub API error";
-        const status = reason instanceof ProviderError ? ` (HTTP ${reason.status})` : "";
-        warnings.push(`${label}${status}: ${message}`);
-        return { value: null, error: message };
+        return { value: null, headers: null as Headers | null, error: message };
       }
     };
-    // Each endpoint is isolated: a 422 or permission failure must not discard
-    // data returned successfully by the other independent GitHub resources.
-    const [pullsResult, issuesResult, commitsResult, pullCountResult, issueCountResult] = await Promise.all([
-      readPart("Pull requests", `${base}/pulls?state=open&per_page=5`),
-      readPart("Issues", `${base}/issues?state=open&per_page=10`),
-      readPart("Commits", `${base}/commits?sha=${encodeURIComponent(q.branch)}&per_page=5`),
-      readPart("Pull request count", `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:pr is:open`)}&per_page=1`),
-      readPart("Issue count", `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:issue is:open`)}&per_page=1`),
+
+    // Repository-scoped REST endpoints replace Search API qualifiers. Each
+    // result is isolated so one missing permission does not erase other cards.
+    const [pulls, issues, commits] = await Promise.all([
+      readPart(`${base}/pulls?state=open&per_page=100`),
+      readPart(`${base}/issues?state=open&per_page=100`),
+      readPart(`${base}/commits?sha=${encodeURIComponent(q.branch)}&per_page=5`),
     ]);
-    const pullsRaw = pullsResult.value;
-    const allIssuesRaw = issuesResult.value;
-    const commitsRaw = commitsResult.value;
-    const pulls = Array.isArray(pullsRaw) ? pullsRaw : [];
-    const allIssues = Array.isArray(allIssuesRaw) ? allIssuesRaw : [];
-    const commits = Array.isArray(commitsRaw) ? commitsRaw : [];
-    const pullCount = pullCountResult.value && typeof pullCountResult.value.total_count === "number"
-      ? pullCountResult.value.total_count
-      : pullsRaw && pulls.length < 5 ? pulls.length : null;
-    const issueCount = issueCountResult.value && typeof issueCountResult.value.total_count === "number"
-      ? issueCountResult.value.total_count
-      : allIssuesRaw && allIssues.length < 10
-        ? allIssues.filter((item: { pull_request?: unknown }) => !item.pull_request).length
-        : null;
-    return json({
-      pullCount,
-      issueCount,
-      pulls: pulls.map((item: { number: number; title: string; html_url: string; head?: { ref?: string }; updated_at?: string }) => ({ number: item.number, title: item.title, url: item.html_url, branch: item.head?.ref ?? "branch unavailable", updatedAt: item.updated_at })),
-      issues: allIssues.filter((item: { pull_request?: unknown }) => !item.pull_request).slice(0, 5).map((item: { number: number; title: string; html_url: string; updated_at?: string }) => ({ number: item.number, title: item.title, url: item.html_url, updatedAt: item.updated_at })),
-      commits: commits.map((item: { sha: string; html_url: string; commit?: { message?: string; author?: { name?: string; date?: string } | null } }) => ({
-        sha: item.sha,
-        message: (item.commit?.message ?? "").split("\\n")[0],
-        author: item.commit?.author?.name ?? "Unknown author",
-        date: item.commit?.author?.date ?? "",
-        url: item.html_url,
-      })),
-      warnings,
-      endpointStatus: {
-        pulls: pullsResult.error ? "error" : "ok",
-        issues: issuesResult.error ? "error" : "ok",
-        commits: commitsResult.error ? "error" : "ok",
-        pullCount: pullCountResult.error ? "error" : "ok",
-        issueCount: issueCountResult.error ? "error" : "ok",
-      },
-    });
+    return json(assembleRepositoryPulse({ pulls, issues, commits }));
   }
   if (q.op === "tree") {
     const data = await gh(token, `${base}/git/trees/${q.sha}?recursive=1`);

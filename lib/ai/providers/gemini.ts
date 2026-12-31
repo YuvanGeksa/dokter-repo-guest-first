@@ -1,15 +1,37 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { providerFetch, ProviderError } from "./http";
-import type { AgentMessage, AIProviderAdapter, ProviderRequest } from "./types";
+import type { AgentMessage, AIProviderAdapter, ProviderRequest, ToolSpec } from "./types";
 
 const base = "https://generativelanguage.googleapis.com/v1beta";
 const headers = (key: string) => ({ "x-goog-api-key": key, "content-type": "application/json" });
-const PROBE_NAME = "dokter_repo_function_check";
-const CACHE_TTL = 10 * 60_000;
+const CACHE_TTL = 30 * 60_000;
+const MODEL_CACHE_TTL = 10 * 60_000;
 const cache = new Map<string, { expiresAt: number; models: string[] }>();
 const pendingDiscovery = new Map<string, Promise<string[]>>();
-const MAX_MODELS_TO_VERIFY = 4;
+const modelCheckCache = new Map<string, { expiresAt: number; available: boolean }>();
+const pendingModelChecks = new Map<string, Promise<boolean>>();
+const compatibilityCache = new Map<string, number>();
+
+/**
+ * Dokter Repo intentionally exposes exactly one Gemini model for repository
+ * Agent work. Google documents Gemini 3.5 Flash-Lite for Free Tier use and
+ * function calling. Project-level eligibility and remaining quota are still
+ * runtime facts; this registry never assumes that a key has available quota.
+ */
+export const GEMINI_PRIMARY_MODEL = {
+  id: "gemini-3.5-flash-lite",
+  label: "Gemini 3.5 Flash-Lite",
+  family: "flash-lite",
+  freeTier: "documented",
+  functionCalling: "documented",
+  lifecycle: "stable",
+  apiAvailability: "runtime-verified-per-api-key",
+  knownQuotaRestrictions: "Free Tier eligibility and RPM/TPM/RPD are project-specific; Google AI Studio is authoritative.",
+  verifiedAt: "2026-12-31",
+} as const;
+export const GEMINI_FREE_TIER_MODELS = [GEMINI_PRIMARY_MODEL] as const;
+const freeTierModels = new Map(GEMINI_FREE_TIER_MODELS.map((item) => [item.id, item]));
 
 type Part = {
   text?: string;
@@ -17,12 +39,6 @@ type Part = {
   thoughtSignature?: string;
   functionCall?: { id?: string; name: string; args?: Record<string, unknown> };
   [key: string]: unknown;
-};
-type GeminiModel = {
-  name?: string;
-  baseModelId?: string;
-  supportedGenerationMethods?: string[];
-  description?: string;
 };
 type GeminiResponse = {
   candidates?: Array<{ content?: { role?: string; parts?: Part[] }; finishReason?: string }>;
@@ -33,18 +49,7 @@ type GeminiResponse = {
   responseId?: string;
 };
 
-export function apiModelId(model: GeminiModel) {
-  // Some current stable base-model entries omit baseModelId and only expose
-  // `name: "models/<model-id>"`. The name field is still the canonical model
-  // resource returned by models.list, so use it as a safe fallback.
-  const candidates = [model.baseModelId, model.name];
-  for (const candidate of candidates) {
-    if (typeof candidate !== "string" || !candidate.trim()) continue;
-    const id = candidate.trim().replace(/^models\//, "");
-    if (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) return id;
-  }
-  return undefined;
-}
+
 
 function rawFunctionCalls(replay: unknown) {
   if (!replay || typeof replay !== "object") return [] as Array<{ id?: string; name: string }>;
@@ -159,108 +164,27 @@ async function generateRaw(
   }, { provider: "gemini", model }, policy) as Promise<GeminiResponse>;
 }
 
-function isSpecializedModel(model: string) {
-  return /(embedding|imagen|veo|tts|audio|live|aqa|robotics|chirp|transcri|image-generation|computer-use|(?:^|[-_])image(?:[-_]|$))/i.test(model);
-}
-
-function isPreviewModel(model: string) {
-  return /(preview|experimental|(?:^|[-_])exp(?:[-_]|$)|alpha|beta)/i.test(model);
-}
-
 function requiresThoughtSignature(model: string) {
   const major = Number(model.match(/^gemini-(\d+)/i)?.[1] ?? 0);
   return major >= 3;
 }
 
-function stageOf(data: GeminiResponse, model: string) {
-  if (isPreviewModel(model)) return "PREVIEW";
-  // Gemini API responses do not always expose lifecycle metadata. Honor it
-  // when present, but never infer stability from an absent status field.
-  const stageValue = data.modelStatus?.modelStage ?? data.modelStage;
-  const stage = typeof stageValue === "string" ? stageValue.toUpperCase() : "";
-  if (["DEPRECATED", "LEGACY", "RETIRED"].includes(stage)) return stage;
-  if (["PREVIEW", "EXPERIMENTAL", "UNSTABLE_EXPERIMENTAL"].includes(stage)) return stage;
-  if (stage === "STABLE") return "STABLE";
-  return "UNKNOWN";
+function markCompatibility(key: string, model: string) {
+  const cacheKey = `${createHash("sha256").update(key).digest("hex")}:${model}`;
+  compatibilityCache.set(cacheKey, Date.now() + MODEL_CACHE_TTL);
+  for (const [existingKey, expiresAt] of compatibilityCache) {
+    if (expiresAt <= Date.now()) compatibilityCache.delete(existingKey);
+  }
 }
 
-export async function probeGeminiFunctionCalling(
-  model: string,
-  key: string,
-  policy?: { timeoutMs?: number; maxRetries?: number },
-) {
-  const userMessage: AgentMessage = {
-    role: "user",
-    content: "Call the supplied function exactly once with an empty object, then use its result to reply OK.",
-  };
-  const first = await generateRaw(model, {
-    model,
-    messages: [userMessage],
-    tools: [{ name: PROBE_NAME, description: "Verifies the function-calling interface.", parameters: { type: "object", properties: {} } }],
-    toolChoice: "required",
-  }, key, policy);
-  const candidate = first.candidates?.[0];
-  const replay = candidate?.content;
-  const parts = replay?.parts ?? [];
-  const calls = parts.flatMap((part) => part.functionCall ? [part.functionCall] : []);
-  const firstFinishReason = candidate?.finishReason ?? "no candidate";
-  const invalidFinishReasons = new Set([
-    "MALFORMED_FUNCTION_CALL",
-    "UNEXPECTED_TOOL_CALL",
-    "TOO_MANY_TOOL_CALLS",
-    "MISSING_THOUGHT_SIGNATURE",
-    "MALFORMED_RESPONSE",
-    "SAFETY",
-    "RECITATION",
-    "BLOCKLIST",
-    "PROHIBITED_CONTENT",
-    "SPII",
-    "IMAGE_SAFETY",
-  ]);
-  const stage = stageOf(first, model);
-  const signature = parts.find((part) => part.functionCall)?.thoughtSignature;
-  const hasSignature = !requiresThoughtSignature(model) || (typeof signature === "string" && signature.length > 0);
-  const ids = calls.flatMap((call) => typeof call.id === "string" ? [call.id] : []);
-  const uniqueIds = new Set(ids).size === ids.length;
-
-  if (calls.length === 0 || calls.some((call) => call.name !== PROBE_NAME) || !hasSignature || !uniqueIds ||
-    invalidFinishReasons.has(firstFinishReason) ||
-    ["DEPRECATED", "LEGACY", "RETIRED", "PREVIEW", "EXPERIMENTAL", "UNSTABLE_EXPERIMENTAL"].includes(stage)) {
-    return {
-      ok: false,
-      modelStage: stage,
-      detail: `The model did not return a compatible function-call turn (${candidate?.finishReason ?? "no candidate"}).`,
-    };
+export function hasCachedGeminiToolCompatibility(model: string, key: string) {
+  const cacheKey = `${createHash("sha256").update(key).digest("hex")}:${model}`;
+  const expiresAt = compatibilityCache.get(cacheKey);
+  if (!expiresAt || expiresAt <= Date.now()) {
+    compatibilityCache.delete(cacheKey);
+    return false;
   }
-
-  // Complete the full tool round-trip. Keep the original model Content object
-  // intact (including opaque thought signatures) and answer every parallel call
-  // once, in the same order and with the original call IDs.
-  const second = await generateRaw(model, {
-    model,
-    messages: [
-      userMessage,
-      { role: "assistant", content: "", replay },
-      ...calls.map((call, index) => ({
-        role: "tool" as const,
-        content: "OK",
-        toolCallId: call.id ?? `probe-call-${index}`,
-        toolName: call.name,
-      })),
-    ],
-  }, key, policy);
-  const secondCandidate = second.candidates?.[0];
-  const finalParts = secondCandidate?.content?.parts ?? [];
-  const finalText = finalParts.filter((part) => typeof part.text === "string" && !part.thought).map((part) => part.text).join("").trim();
-  const unfinishedCalls = finalParts.some((part) => Boolean(part.functionCall));
-  if (!finalText || unfinishedCalls || invalidFinishReasons.has(secondCandidate?.finishReason ?? "no candidate")) {
-    return {
-      ok: false,
-      modelStage: stage,
-      detail: `The model called the function but did not complete the follow-up response (${second.candidates?.[0]?.finishReason ?? "empty response"}).`,
-    };
-  }
-  return { ok: true, modelStage: stage, detail: "Text generation, function calling, thought-signature replay and function-response continuation all passed." };
+  return true;
 }
 
 async function discoverModelsUncached(key: string) {
@@ -268,60 +192,20 @@ async function discoverModelsUncached(key: string) {
   const cached = cache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return [...cached.models];
 
-  const discovered: GeminiModel[] = [];
-  let pageToken: string | undefined;
-  let pageCount = 0;
-  do {
-    const query = new URLSearchParams({ pageSize: "100" });
-    if (pageToken) query.set("pageToken", pageToken);
-    const page = await providerFetch(`${base}/models?${query.toString()}`, { headers: headers(key) }, { provider: "gemini" });
-    if (Array.isArray(page.models)) discovered.push(...page.models as GeminiModel[]);
-    pageToken = typeof page.nextPageToken === "string" && page.nextPageToken ? page.nextPageToken : undefined;
-    pageCount++;
-    if (pageCount >= 20 && pageToken) {
-      throw new ProviderError("Gemini returned too many model-list pages; narrow the provider catalog and try again.", 502, true, { provider: "gemini" });
-    }
-  } while (pageToken);
-
-  const candidates = [...new Set(discovered
-    .filter((item) => item.supportedGenerationMethods?.includes("generateContent"))
-    .filter((item) => {
-      const id = apiModelId(item);
-      if (!id) return false;
-      const name = item.name ?? "";
-      const description = item.description ?? "";
-      // Gemma is a separate model family and is not accepted by the
-      // repository-tool registry; do not spend probe requests on it.
-      return /^gemini-/i.test(id) && !isSpecializedModel(id) && !isSpecializedModel(name) &&
-        !isPreviewModel(id) && !isPreviewModel(name) && !/\b(?:preview|experimental)\b/i.test(description) &&
-        // Google has deprecated 3.5 Flash; its alias routes to 3.6 with
-        // breaking API behavior, so do not offer it as an independent choice.
-        !/^gemini-3\.5-flash(?:-|$)/.test(id);
-    })
-    .map(apiModelId)
-    .filter((id): id is string => Boolean(id)))].slice(0, MAX_MODELS_TO_VERIFY);
-
-  const compatible: Array<{ id: string; stable: boolean }> = [];
-  for (let offset = 0; offset < candidates.length; offset += 4) {
-    const batch = candidates.slice(offset, offset + 4);
-    const results = await Promise.all(batch.map(async (id) => {
-      try {
-        const probe = await probeGeminiFunctionCalling(id, key, { timeoutMs: 12_000, maxRetries: 1 });
-        if (!probe.ok) return null;
-        return { id, stable: probe.modelStage === "STABLE" };
-      } catch (error) {
-        if (error instanceof ProviderError && (error.retryable || error.status === 401)) throw error;
-        // A 400/403/404 for an individual model means it is not compatible
-        // or not exposed to this project; continue probing other model entries.
-        return null;
-      }
-    }));
-    compatible.push(...results.filter((item): item is { id: string; stable: boolean } => item !== null));
+  // Ask Google about only the configured model. This avoids retrieving or
+  // exposing a broad Gemini catalogue and confirms generateContent availability
+  // without spending generation tokens or running a function-calling probe.
+  let models: string[] = [];
+  try {
+    await validateGeminiModel(GEMINI_PRIMARY_MODEL.id, key);
+    models = [GEMINI_PRIMARY_MODEL.id];
+  } catch (error) {
+    // A model-not-found / unsupported-method response means this key cannot use
+    // this model. Authentication, permission, quota, and transient errors must
+    // remain visible instead of being converted into an empty model list.
+    if (!(error instanceof ProviderError) || error.status !== 404) throw error;
   }
 
-  const stable = compatible.filter((item) => item.stable).map((item) => item.id);
-  const unknownStage = compatible.filter((item) => !item.stable).map((item) => item.id);
-  const ordered = [...stable, ...unknownStage];
   const now = Date.now();
   for (const [keyHash, item] of cache) if (item.expiresAt <= now) cache.delete(keyHash);
   while (cache.size >= 100) {
@@ -329,8 +213,65 @@ async function discoverModelsUncached(key: string) {
     if (!oldest) break;
     cache.delete(oldest);
   }
-  cache.set(cacheKey, { expiresAt: now + CACHE_TTL, models: ordered });
-  return ordered;
+  cache.set(cacheKey, { expiresAt: now + CACHE_TTL, models });
+  return [...models];
+}
+
+/**
+ * Validate one manually selected model only. This costs one lightweight
+ * models.get request and never probes the entire catalog or silently changes
+ * the user's selection.
+ */
+export async function validateGeminiModel(model: string, key: string) {
+  if (!freeTierModels.has(model)) {
+    throw new ProviderError(
+      `The selected Gemini model (${model}) is not in Dokter Repo's single-model Gemini allowlist. Dokter Repo supports only Gemini 3.5 Flash-Lite for Gemini Agent execution.`,
+      400,
+      false,
+      { provider: "gemini", model },
+    );
+  }
+  const keyHash = createHash("sha256").update(key).digest("hex");
+  const cacheKey = `${keyHash}:${model}`;
+  const cached = modelCheckCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    if (cached.available) return;
+    throw new ProviderError(`Gemini model ${model} is not available to this API project or does not expose generateContent.`, 404, false, { provider: "gemini", model });
+  }
+  const pending = pendingModelChecks.get(cacheKey);
+  if (pending) {
+    if (await pending) return;
+    throw new ProviderError(`Gemini model ${model} is not available to this API project or does not expose generateContent.`, 404, false, { provider: "gemini", model });
+  }
+
+  const task = (async () => {
+    try {
+      const response = await providerFetch(`${base}/models/${encodeURIComponent(model)}`, { headers: headers(key) }, { provider: "gemini", model });
+      const available = Array.isArray(response.supportedGenerationMethods) && response.supportedGenerationMethods.includes("generateContent");
+      modelCheckCache.set(cacheKey, { expiresAt: Date.now() + MODEL_CACHE_TTL, available });
+      return available;
+    } catch (error) {
+      // A model-specific 404 is stable enough to cache briefly; authentication,
+      // permission, quota and transient errors must still reach the caller.
+      if (error instanceof ProviderError && error.status === 404) {
+        modelCheckCache.set(cacheKey, { expiresAt: Date.now() + MODEL_CACHE_TTL, available: false });
+        return false;
+      }
+      throw error;
+    }
+  })();
+  pendingModelChecks.set(cacheKey, task);
+  try {
+    if (!(await task)) throw new ProviderError(`Gemini model ${model} does not expose generateContent to this API project.`, 404, false, { provider: "gemini", model });
+  } finally {
+    if (pendingModelChecks.get(cacheKey) === task) pendingModelChecks.delete(cacheKey);
+  }
+}
+
+export function refreshGeminiModelDiscovery(key: string) {
+  const keyHash = createHash("sha256").update(key).digest("hex");
+  cache.delete(keyHash);
+  modelCheckCache.delete(`${keyHash}:${GEMINI_PRIMARY_MODEL.id}`);
 }
 
 async function discoverModels(key: string) {
@@ -349,7 +290,47 @@ async function discoverModels(key: string) {
 }
 
 export async function diagnoseGeminiFunctionCalling(model: string, key: string) {
-  return probeGeminiFunctionCalling(model, key);
+  // This two-request round trip runs only when a user explicitly asks to test
+  // the connection; it is never part of catalog discovery or Agent startup.
+  await validateGeminiModel(model, key);
+  if (hasCachedGeminiToolCompatibility(model, key)) {
+    return {
+      ok: true,
+      detail: "A real function-call / function-response round trip for this model and API key was already completed successfully in this runtime.",
+      modelStage: "stable model; function calling previously verified",
+    };
+  }
+  const toolName = "dokter_repo_function_check";
+  const tools: ToolSpec[] = [{
+    name: toolName,
+    description: "A no-side-effect function-calling compatibility test. Do not perform any other action.",
+    parameters: { type: "object", properties: {} },
+  }];
+  const initial: AgentMessage[] = [{
+    role: "user",
+    content: "Call the supplied function exactly once with an empty object, then reply OK after receiving its result.",
+  }];
+  const first = await gemini.generate({ model, messages: initial, tools, toolChoice: "required" }, key);
+  if (first.toolCalls.length !== 1 || first.toolCalls[0].name !== toolName || !first.toolCalls[0].id) {
+    return { ok: false, detail: "The model did not return exactly the requested function call.", modelStage: "unknown" };
+  }
+  const second = await gemini.generate({
+    model,
+    messages: [
+      ...initial,
+      { role: "assistant", content: first.content, replay: first.replay },
+      { role: "tool", content: "OK", toolCallId: first.toolCalls[0].id, toolName },
+    ],
+    tools,
+  }, key);
+  const ok = Boolean(second.content.trim()) && second.toolCalls.length === 0;
+  return {
+    ok,
+    detail: ok
+      ? "The model completed a real function-call and function-response round trip."
+      : "The model did not return final text after the function response.",
+    modelStage: "stable model; function calling verified by live round trip",
+  };
 }
 
 export const gemini: AIProviderAdapter = {
@@ -393,6 +374,11 @@ export const gemini: AIProviderAdapter = {
     }
 
     const content = parts.filter((part) => typeof part.text === "string" && !part.thought).map((part) => part.text).join("");
+    if (!calls.length && content.trim()) {
+      const previousAssistantCall = request.messages.some((message) => message.role === "assistant" && rawFunctionCalls(message.replay).length > 0);
+      const previousToolResponse = request.messages.some((message) => message.role === "tool");
+      if (previousAssistantCall && previousToolResponse) markCompatibility(key, request.model);
+    }
     if (!calls.length && !content.trim()) {
       const block = data.promptFeedback?.blockReason;
       throw new ProviderError(`Gemini returned no usable output (${block ?? finishReason}). Check the prompt and selected model.`, 502, true, { provider: "gemini", model: request.model });

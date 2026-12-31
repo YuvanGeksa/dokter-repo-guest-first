@@ -8,7 +8,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 export const dynamic = "force-dynamic";
 
 const providers = [
-  { id: "gemini", name: "Google Gemini", note: "Gemini Flash family", description: "Suggested default. Exact model ID must be checked against current API availability and tool-calling support." },
+  { id: "gemini", name: "Google Gemini", note: "Gemini 3.5 Flash-Lite", description: "Dokter Repo uses only gemini-3.5-flash-lite for Gemini Agent tasks. Free Tier eligibility and remaining quota depend on your Google API project." },
   { id: "openai", name: "OpenAI", note: "Native API", description: "Bring an OpenAI API key. ChatGPT subscriptions do not automatically include API credits." },
   { id: "anthropic", name: "Anthropic Claude", note: "Native API", description: "Bring an Anthropic API key. Claude app subscriptions are separate from API billing." },
   { id: "deepseek", name: "DeepSeek", note: "Native API", description: "Connect directly through the provider's native API." },

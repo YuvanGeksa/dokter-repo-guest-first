@@ -1,6 +1,6 @@
 import "server-only";
 import { anthropic } from "./anthropic";
-import { gemini } from "./gemini";
+import { GEMINI_PRIMARY_MODEL, gemini } from "./gemini";
 import { openAICompatible } from "./openai-compatible";
 
 export const adapters = {
@@ -13,8 +13,9 @@ export type Usable = keyof typeof adapters;
 export const priority: Usable[] = ["gemini", "openai", "anthropic", "deepseek"];
 export const isUsable = (p: string): p is Usable => Object.hasOwn(adapters, p);
 
-// This is a coarse category guard only. Gemini models also undergo a live
-// function-calling probe before the model list is exposed or routing selects one.
+// This is a coarse category guard. Gemini has a stricter single-model allowlist;
+// Gemini 3.5 Flash-Lite is checked against the API for this key at runtime.
+// The runtime still validates tool-call payloads and thought signatures.
 export const toolCapable: Record<Usable, RegExp> = {
   gemini: /^gemini-(?!.*(image|tts|audio|live|embedding|robotics|computer|imagen|veo|chirp))/,
   anthropic: /^claude-(?!.*(instant|haiku-audio))/,
@@ -23,7 +24,7 @@ export const toolCapable: Record<Usable, RegExp> = {
 };
 
 const preferred: Record<Usable, RegExp> = {
-  gemini: /^gemini-[\d.]+-flash$/,
+  gemini: /^gemini-[\d.]+-flash(?:-lite)?$/,
   openai: /^gpt-[\d.]+-mini$/,
   anthropic: /^claude-(?:sonnet|opus)-/,
   deepseek: /chat|flash/,
@@ -33,11 +34,9 @@ const version = (model: string) => Number.parseFloat(model.match(/\d+(\.\d+)?/)?
 export function pickDefault(provider: Usable, models: string[]) {
   if (!models.length) return undefined;
   if (provider === "gemini") {
-    // The adapter already filters live-discovered models to working, non-preview
-    // models. Prefer the explicitly requested stable Flash only when exposed.
-    if (models.includes("gemini-3.8-flash")) return "gemini-3.8-flash";
-    const sorted = [...models].sort((a, b) => version(b) - version(a));
-    return sorted.find((model) => preferred.gemini.test(model)) ?? sorted[0];
+    // Gemini is intentionally pinned to one documented Free Tier model.
+    // No other ID returned by a generic catalogue may become a fallback.
+    return models.includes(GEMINI_PRIMARY_MODEL.id) ? GEMINI_PRIMARY_MODEL.id : undefined;
   }
   const sorted = [...models].sort((a, b) => version(b) - version(a));
   return sorted.find((model) => preferred[provider].test(model)) ?? sorted[0];

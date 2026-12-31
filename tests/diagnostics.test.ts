@@ -15,17 +15,18 @@ function toolCall(id: string) {
 
 test("Gemini diagnostics separate auth, model discovery, text generation and a complete function cycle", async () => {
   const seenKeys: string[] = [];
+  const seenUrls: string[] = [];
   let callNumber = 0;
   globalThis.fetch = async (input, init) => {
     const url = String(input);
+    seenUrls.push(url);
     const requestKey = new Headers(init?.headers).get("x-goog-api-key") ?? "";
     seenKeys.push(requestKey);
-    if (url.includes("/models?")) {
-      return Response.json({ models: [{
-        name: "models/gemini-3.8-flash-001",
-        baseModelId: "gemini-3.8-flash",
+    if (/\/models\/gemini-3\.5-flash-lite$/.test(url)) {
+      return Response.json({
+        name: "models/gemini-3.5-flash-lite",
         supportedGenerationMethods: ["generateContent"],
-      }] });
+      });
     }
     const body = typeof init?.body === "string" ? JSON.parse(init.body) as { contents?: Array<{ parts?: Array<{ functionResponse?: unknown }> }>; tools?: unknown[] } : {};
     if (body.tools?.length) {
@@ -39,15 +40,17 @@ test("Gemini diagnostics separate auth, model discovery, text generation and a c
   try {
     const result = await diagnoseProvider("gemini", key);
     assert.equal(result.ok, true);
-    assert.equal(result.model, "gemini-3.8-flash");
+    assert.equal(result.model, "gemini-3.5-flash-lite");
     assert.deepEqual(result.diagnostics.map((item) => [item.id, item.status]), [
       ["authentication", "passed"],
       ["model-discovery", "passed"],
       ["text-generation", "passed"],
       ["function-calling", "passed"],
     ]);
-    assert.ok(seenKeys.length >= 6);
+    assert.ok(seenKeys.length >= 5);
     assert.ok(seenKeys.every((value) => value === key));
+    assert.ok(seenUrls.every((url) => !url.includes("/models?")), "Gemini diagnostics must never request the model catalogue");
+    assert.ok(seenUrls.filter((url) => url.endsWith("/models/gemini-3.5-flash-lite")).length >= 2);
     assert.equal(JSON.stringify(result).includes(key), false);
   } finally {
     globalThis.fetch = originalFetch;

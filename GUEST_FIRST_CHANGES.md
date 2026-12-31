@@ -23,3 +23,11 @@
 - Disconnecting GitHub removes the recovery link.
 - The current code does not yet collect a CAPTCHA token for anonymous sign-in. Add CAPTCHA/Turnstile support and stale anonymous-user cleanup before public production exposure.
 - Live Supabase migration execution, GitHub OAuth, workspace recovery, typecheck, lint, test suite, and production build were not verified in this environment. The TypeScript/TSX syntax transpilation check passed for 53 files.
+
+
+## Gemini model selection follow-up — 2026-12-31
+
+- Dokter Repo's Gemini integration now exposes only `gemini-3.5-flash-lite`; no Pro, alternate Flash, preview, or other Gemini IDs are selectable or used as an automatic Gemini fallback.
+- API-key validation and model discovery use `models.get` for that exact model instead of requesting the Gemini model catalogue.
+- Automatic routing may use another already-configured AI provider when Gemini is unavailable; non-Gemini provider model selection is unchanged.
+- Focused regression checks passed (37/37); full lint/typecheck/test/build remain blocked by missing dependencies in the working environment.
