@@ -3,6 +3,7 @@ import { z } from "zod";
 import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { ProviderError } from "@/lib/ai/providers/http";
 import { gh, ghWithMeta } from "@/lib/github/client";
+import type { GitHubBlob, GitHubBranchList, GitHubCommitHistoryItem, GitHubCommitActivityWeek, GitHubTree } from "@/lib/github/types";
 import { assembleRepositoryPulse } from "@/lib/github/repository-activity";
 import { hasInstalledRepositoryAccess, listInstalledRepositories } from "@/lib/github/access";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
@@ -64,16 +65,19 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
       const result = await Promise.all(batch.map(async (name) => {
         try {
           const path = `/repos/${name}/stats/commit_activity`;
-          let stats = await gh(token, path);
+          let stats: unknown = await gh<unknown>(token, path);
           // GitHub responds with 202 while it computes uncached statistics.
           if (!Array.isArray(stats)) {
             await new Promise((resolve) => setTimeout(resolve, 1_200));
-            stats = await gh(token, path);
+            stats = await gh<unknown>(token, path);
           }
           const weeks = Array.isArray(stats)
-            ? stats.slice(-12).flatMap((item: { week?: number; total?: number }) => {
-                if (!Number.isFinite(item?.week) || !Number.isFinite(item?.total)) return [];
-                return [{ week: new Date(item.week! * 1000).toISOString(), total: Math.max(0, Math.floor(item.total!)) }];
+            ? (stats as unknown[]).slice(-12).flatMap((item): { week: string; total: number }[] => {
+                if (!item || typeof item !== "object") return [];
+                const record = item as Partial<GitHubCommitActivityWeek>;
+                if (typeof record.week !== "number" || !Number.isFinite(record.week)
+                  || typeof record.total !== "number" || !Number.isFinite(record.total)) return [];
+                return [{ week: new Date(record.week * 1000).toISOString(), total: Math.max(0, Math.floor(record.total)) }];
               })
             : [];
           return { repo: name, weeks };
@@ -91,7 +95,15 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
 
   if (!(await hasInstalledRepositoryAccess(token, q.repo))) return fail("Repository is not included in a GitHub App installation authorized for this account", 403);
   const base = `/repos/${q.repo}`;
-  if (q.op === "branches") return json({ branches: (await gh(token, `${base}/branches?per_page=100`)).map((b: { name: string; commit: { sha: string } }) => ({ name: b.name, sha: b.commit.sha })) });
+  if (q.op === "branches") {
+    const branches = await gh<GitHubBranchList>(token, `${base}/branches?per_page=100`);
+    if (!Array.isArray(branches)) return fail("GitHub returned an invalid branch list", 502);
+    return json({ branches: branches.flatMap((branch) =>
+      typeof branch?.name === "string" && branch.commit && typeof branch.commit.sha === "string"
+        ? [{ name: branch.name, sha: branch.commit.sha }]
+        : [],
+    ) });
+  }
   if (q.op === "overview") {
     const readPart = async (path: string) => {
       try {
@@ -113,15 +125,34 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
     return json(assembleRepositoryPulse({ pulls, issues, commits }));
   }
   if (q.op === "tree") {
-    const data = await gh(token, `${base}/git/trees/${q.sha}?recursive=1`);
-    return json({ truncated: data.truncated, tree: data.tree.map((e: { path: string; type: string; sha: string; size?: number }) => ({ path: e.path, type: e.type, sha: e.sha, size: e.size })) });
+    const data = await gh<GitHubTree>(token, `${base}/git/trees/${q.sha}?recursive=1`);
+    if (!data || typeof data.truncated !== "boolean" || !Array.isArray(data.tree)) return fail("GitHub returned an invalid tree response", 502);
+    const entries = data.tree.flatMap((entry) => {
+      if (!entry || typeof entry.path !== "string" || typeof entry.type !== "string" || typeof entry.sha !== "string") return [];
+      return [{ path: entry.path, type: entry.type, sha: entry.sha, size: typeof entry.size === "number" ? entry.size : undefined }];
+    });
+    return json({ truncated: data.truncated, tree: entries });
   }
   if (q.op === "blob") {
-    const data = await gh(token, `${base}/git/blobs/${q.sha}`);
+    const data = await gh<GitHubBlob>(token, `${base}/git/blobs/${q.sha}`);
+    if (!data || typeof data.content !== "string" || typeof data.size !== "number" || data.encoding !== "base64") {
+      return fail("GitHub returned an invalid file response", 502);
+    }
     if (data.size > 200_000) return fail("File is larger than 200 KB", 413);
-    const text = Buffer.from(data.content, "base64").toString("utf8");
+    const bytes = Buffer.from(data.content, "base64");
+    if (bytes.byteLength > 200_000) return fail("File is larger than 200 KB", 413);
+    const text = bytes.toString("utf8");
     return json({ content: text.includes("\0") ? "Binary file, not shown." : text });
   }
-  const commits = await gh(token, `${base}/commits?sha=${q.sha}&per_page=20`);
-  return json({ commits: commits.map((c: { sha: string; commit: { message: string; author: { name: string; date: string } | null } }) => ({ sha: c.sha, message: c.commit.message.split("\n")[0], author: c.commit.author?.name, date: c.commit.author?.date })) });
+  const commits = await gh<GitHubCommitHistoryItem[]>(token, `${base}/commits?sha=${q.sha}&per_page=20`);
+  if (!Array.isArray(commits)) return fail("GitHub returned an invalid commit history", 502);
+  return json({ commits: commits.flatMap((commit: GitHubCommitHistoryItem) => {
+    if (!commit || typeof commit.sha !== "string" || !commit.commit || typeof commit.commit.message !== "string") return [];
+    return [{
+      sha: commit.sha,
+      message: commit.commit.message.split("\n")[0],
+      author: commit.commit.author?.name,
+      date: commit.commit.author?.date,
+    }];
+  }) });
 });

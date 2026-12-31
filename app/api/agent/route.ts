@@ -11,6 +11,7 @@ import { GEMINI_FREE_TIER_MODELS } from "@/lib/ai/providers/gemini";
 import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { gh } from "@/lib/github/client";
+import type { GitHubBranch } from "@/lib/github/types";
 import { hasInstalledRepositoryAccess } from "@/lib/github/access";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { fail, handle } from "@/lib/http/guard";
@@ -106,8 +107,10 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
   if (!(await hasInstalledRepositoryAccess(token, repo))) return fail("Repository is not included in a GitHub App installation authorized for this account", 403);
 
   // Do not let a client pair an arbitrary SHA with a branch it can access.
-  const branchInfo = await gh(token, `/repos/${repo}/branches/${encodeURIComponent(branch)}`);
-  if (branchInfo.commit?.sha !== sha) return fail("The selected branch changed. Refresh it and run the agent again.", 409);
+  const branchInfo = await gh<GitHubBranch>(token, `/repos/${repo}/branches/${encodeURIComponent(branch)}`);
+  if (!branchInfo || typeof branchInfo !== "object" || typeof branchInfo.commit?.sha !== "string" || branchInfo.commit.sha !== sha) {
+    return fail("The selected branch changed. Refresh it and run the agent again.", 409);
+  }
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({

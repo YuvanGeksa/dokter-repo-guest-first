@@ -3,9 +3,9 @@ import { z } from "zod";
 import { ProviderError } from "@/lib/ai/providers/http";
 import type { ToolSpec } from "@/lib/ai/providers/types";
 import { gh } from "@/lib/github/client";
+import type { GitHubBlob, GitHubCommitHistoryItem, GitHubTree, GitHubTreeEntry } from "@/lib/github/types";
 
-type Entry = { path: string; type: string; sha: string; size?: number; mode?: string };
-export type RepoContext = { token: string; repo: string; branch: string; sha: string; tree?: Entry[]; changes?: Map<string, { before: string | null; after: string | null }> };
+export type RepoContext = { token: string; repo: string; branch: string; sha: string; tree?: GitHubTreeEntry[]; changes?: Map<string, { before: string | null; after: string | null }> };
 
 export const secretFile = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|\.npmrc|\.pypirc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|secrets?(\.(json|ya?ml|toml))?|service[-_]?account[^/]*\.json|[^/]*\.(pem|key|p12|pfx|jks|keystore|env))$/i;
 const noise = /(^|\/)(node_modules|dist|build|\.next|vendor)\/|\.(lock|min\.js|png|jpe?g|gif|webp|ico|pdf|zip|woff2?)$|package-lock\.json$/i;
@@ -31,17 +31,26 @@ const schemas = {
 
 export async function tree(c: RepoContext) {
   if (!c.tree) {
-    const result = await gh(c.token, `/repos/${c.repo}/git/trees/${c.sha}?recursive=1`);
-    if (result.truncated || !Array.isArray(result.tree) || result.tree.length > 50_000) {
+    const result = await gh<GitHubTree>(c.token, `/repos/${c.repo}/git/trees/${c.sha}?recursive=1`);
+    if (!result || typeof result !== "object" || typeof result.truncated !== "boolean" || !Array.isArray(result.tree)) {
+      throw new Error("GitHub returned an invalid repository tree response.");
+    }
+    if (result.truncated || result.tree.length > 50_000) {
       throw new Error("Repository tree is too large to inspect safely in one pass.");
     }
-    c.tree = (result.tree as Entry[]).filter((entry) => entry.type === "blob");
+    if (!result.tree.every((entry) => entry && typeof entry.path === "string" && typeof entry.type === "string" && typeof entry.sha === "string" && typeof entry.mode === "string")) {
+      throw new Error("GitHub returned an invalid repository tree entry.");
+    }
+    c.tree = result.tree.filter((entry) => entry.type === "blob");
   }
   return c.tree;
 }
 const read = async (c: RepoContext, sha: string, maxBytes = 100_000) => {
-  const blob = await gh(c.token, `/repos/${c.repo}/git/blobs/${sha}`);
-  if (typeof blob.size === "number" && blob.size > maxBytes) throw new Error("File is too large to send to the model.");
+  const blob = await gh<GitHubBlob>(c.token, `/repos/${c.repo}/git/blobs/${sha}`);
+  if (!blob || typeof blob !== "object" || typeof blob.content !== "string" || typeof blob.size !== "number" || blob.encoding !== "base64") {
+    throw new Error("GitHub returned an invalid blob response.");
+  }
+  if (blob.size > maxBytes) throw new Error("File is too large to send to the model.");
   const bytes = Buffer.from(blob.content, "base64");
   if (bytes.byteLength > maxBytes) throw new Error("File is too large to send to the model.");
   return redact(bytes.toString("utf8"));
@@ -56,8 +65,12 @@ export async function runTool(c: RepoContext, name: string, raw: unknown): Promi
     if (name === "get_branch") return JSON.stringify({ repo: c.repo, branch: c.branch, commit: c.sha });
     if (name === "get_commit_history") {
       const query = new URLSearchParams({ sha: c.sha, per_page: "15", ...(a.path ? { path: a.path } : {}) });
-      const list: { sha: string; commit: { message: string } }[] = await gh(c.token, `/repos/${c.repo}/commits?${query}`);
-      return redact(list.map((x) => `${x.sha.slice(0, 7)} ${x.commit.message.split("\n")[0]}`).join("\n")) || "No commits";
+      const list = await gh<GitHubCommitHistoryItem[]>(c.token, `/repos/${c.repo}/commits?${query}`);
+      if (!Array.isArray(list)) throw new Error("GitHub returned an invalid commit history response.");
+      return redact(list.flatMap((item) => {
+        if (!item || typeof item.sha !== "string" || !item.commit || typeof item.commit.message !== "string") return [];
+        return [`${item.sha.slice(0, 7)} ${item.commit.message.split("\n")[0]}`];
+      }).join("\n")) || "No commits";
     }
     const files = await tree(c);
     if (name === "list_repository_files") {

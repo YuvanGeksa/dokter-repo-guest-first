@@ -137,6 +137,6 @@ export async function ghWithMeta<T = unknown>(token: string, path: string, init:
   throw new ProviderError(withRequestId(`GitHub request ${method} ${endpoint} failed (HTTP ${res.status}): ${parsed.message}${detail}${doc}`, res.headers), 502);
 }
 
-export async function gh(token: string, path: string, init: RequestInit = {}) {
-  return (await ghWithMeta(token, path, init)).data;
+export async function gh<T = unknown>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+  return (await ghWithMeta<T>(token, path, init)).data;
 }

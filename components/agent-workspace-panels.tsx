@@ -24,7 +24,7 @@ function dateLabel(value?: string) {
   return Number.isNaN(date.valueOf()) ? "Date unavailable" : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function Empty({ children }: { children: string }) {
+function Empty({ children }: { children: ReactNode }) {
   return <div className="rounded-xl border border-dashed border-white/10 bg-black/10 px-3 py-5 text-center text-xs leading-5 text-slate-500">{children}</div>;
 }
 

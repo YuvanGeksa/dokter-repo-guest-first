@@ -23,12 +23,14 @@ export const POST = handle("ai", 20, async (body, { userId, db }) => {
   for (const row of rows ?? []) if (isUsable(row.provider)) keys[row.provider] = decryptApiKey({ ciphertext: row.ciphertext, iv: row.iv, authTag: row.auth_tag });
 
   if (parsed.data.action === "models") {
-    const selected = parsed.data.provider ? [parsed.data.provider as Usable] : [];
+    const request = parsed.data;
+    const refresh = request.refresh ?? false;
+    const selected = request.provider ? [request.provider as Usable] : [];
     const discovered = await Promise.all(selected.map(async (provider) => {
       const key = keys[provider];
       if (!key) return { provider, models: [], error: undefined };
       try {
-        return { provider, models: await listToolModels(provider, key, { refresh: Boolean(parsed.data.refresh) }), error: undefined };
+        return { provider, models: await listToolModels(provider, key, { refresh }), error: undefined };
       } catch (reason) {
         return { provider, models: [], error: reason instanceof Error ? reason.message : "Model discovery failed." };
       }

@@ -31,7 +31,7 @@ export const GEMINI_PRIMARY_MODEL = {
   verifiedAt: "2026-12-31",
 } as const;
 export const GEMINI_FREE_TIER_MODELS = [GEMINI_PRIMARY_MODEL] as const;
-const freeTierModels = new Map(GEMINI_FREE_TIER_MODELS.map((item) => [item.id, item]));
+const freeTierModels = new Set<string>(GEMINI_FREE_TIER_MODELS.map((item) => item.id));
 
 type Part = {
   text?: string;

@@ -6,6 +6,7 @@ import { canonicalizeChanges, hashCanonicalChanges, isUnexpired, transitionPropo
 import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { ProviderError } from "@/lib/ai/providers/http";
 import { gh } from "@/lib/github/client";
+import type { GitHubBranch, GitHubBlob, GitHubCreatedCommit, GitHubCreatedTree, GitHubGitCommit, GitHubPullRequest, GitHubTree, GitHubTreeEntry } from "@/lib/github/types";
 import { hasInstalledRepositoryAccess } from "@/lib/github/access";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { fail, handle } from "@/lib/http/guard";
@@ -19,8 +20,6 @@ const schema = z.discriminatedUnion("action", [
 ]);
 
 type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
-type GitTreeEntry = { path: string; mode: string; type: string; sha: string };
-
 type ProposalRow = {
   id: string; user_id: string; repo: string; source_branch: string; base_sha: string;
   changes: unknown; diff_hash: string; status: string; expires_at: string;
@@ -48,18 +47,26 @@ async function getToken(db: AdminClient, userId: string): Promise<string | null>
 }
 
 async function branchHead(token: string, repo: string, branch: string): Promise<string | null> {
-  const data = await gh(token, `/repos/${repo}/branches/${encodeURIComponent(branch)}`).catch((error) => {
+  const data = await gh<GitHubBranch>(token, `/repos/${repo}/branches/${encodeURIComponent(branch)}`).catch((error) => {
     if (error instanceof ProviderError && error.status === 404) return null;
     throw error;
   });
-  return typeof data?.commit?.sha === "string" ? data.commit.sha : null;
+  if (!data || typeof data !== "object" || !data.commit || typeof data.commit.sha !== "string") return null;
+  return data.commit.sha;
 }
 
 async function verifyBaseFiles(token: string, repo: string, baseSha: string, changes: ChangeRecord[]) {
-  const parent = await gh(token, `/repos/${repo}/git/commits/${baseSha}`);
-  const tree: { truncated?: boolean; tree?: GitTreeEntry[] } = await gh(token, `/repos/${repo}/git/trees/${parent.tree.sha}?recursive=1`);
+  const parent = await gh<GitHubGitCommit>(token, `/repos/${repo}/git/commits/${baseSha}`);
+  if (!parent || typeof parent !== "object" || !parent.tree || typeof parent.tree.sha !== "string") {
+    throw new Error("GitHub returned an invalid base commit response.");
+  }
+  const tree = await gh<GitHubTree>(token, `/repos/${repo}/git/trees/${parent.tree.sha}?recursive=1`);
+  if (!tree || typeof tree !== "object" || typeof tree.truncated !== "boolean" || !Array.isArray(tree.tree)) throw new Error("GitHub returned an invalid base tree response.");
   if (tree.truncated) throw new Error("The base tree is too large to verify safely. No changes were written.");
-  const entries = new Map((tree.tree ?? []).map((entry): [string, GitTreeEntry] => [entry.path, entry]));
+  if (!tree.tree.every((entry) => entry && typeof entry.path === "string" && typeof entry.mode === "string" && typeof entry.type === "string" && typeof entry.sha === "string")) {
+    throw new Error("GitHub returned an invalid base tree entry.");
+  }
+  const entries = new Map((tree.tree ?? []).map((entry): [string, GitHubTreeEntry] => [entry.path, entry]));
   for (const change of changes) {
     const entry = entries.get(change.path);
     if (change.before === null) {
@@ -69,8 +76,11 @@ async function verifyBaseFiles(token: string, repo: string, baseSha: string, cha
     if (!entry || entry.type !== "blob" || !["100644", "100755"].includes(entry.mode)) {
       throw new Error(`The reviewed file is missing or unsupported: ${change.path}`);
     }
-    const blob = await gh(token, `/repos/${repo}/git/blobs/${entry.sha}`);
-    if (typeof blob.size === "number" && blob.size > 100_000) throw new Error(`The reviewed file is too large: ${change.path}`);
+    const blob = await gh<GitHubBlob>(token, `/repos/${repo}/git/blobs/${entry.sha}`);
+    if (!blob || typeof blob !== "object" || typeof blob.content !== "string" || typeof blob.size !== "number" || blob.encoding !== "base64") {
+      throw new Error(`GitHub returned an invalid blob response for ${change.path}`);
+    }
+    if (blob.size > 100_000) throw new Error(`The reviewed file is too large: ${change.path}`);
     const bytes = Buffer.from(blob.content, "base64");
     if (bytes.byteLength > 100_000) throw new Error(`The reviewed file is too large: ${change.path}`);
     const actual = bytes.toString("utf8");
@@ -152,7 +162,7 @@ export const POST = handle("apply", 10, async (body, { userId, db }) => {
     });
     if (!claimed) return fail("This approval has already been used", 409);
 
-    const tree = await gh(token, `${api}/git/trees`, { method: "POST", body: JSON.stringify({
+    const tree = await gh<GitHubCreatedTree>(token, `${api}/git/trees`, { method: "POST", body: JSON.stringify({
       base_tree: base.parent.tree.sha,
       tree: changes.map((change) => ({
         path: change.path,
@@ -161,9 +171,15 @@ export const POST = handle("apply", 10, async (body, { userId, db }) => {
         ...(change.after === null ? { sha: null } : { content: change.after }),
       })),
     }) });
-    const commit = await gh(token, `${api}/git/commits`, { method: "POST", body: JSON.stringify({
+    if (!tree || typeof tree.sha !== "string" || !/^[0-9a-f]{40}$/.test(tree.sha)) {
+      throw new Error("GitHub returned an invalid created tree response.");
+    }
+    const commit = await gh<GitHubCreatedCommit>(token, `${api}/git/commits`, { method: "POST", body: JSON.stringify({
       message: q.title, tree: tree.sha, parents: [row.base_sha],
     }) });
+    if (!commit || typeof commit.sha !== "string" || !/^[0-9a-f]{40}$/.test(commit.sha)) {
+      throw new Error("GitHub returned an invalid created commit response.");
+    }
 
     // Recheck immediately before creating the isolated working ref. The base branch is never updated.
     if (await branchHead(token, row.repo, row.source_branch) !== row.base_sha) {
@@ -194,10 +210,13 @@ export const POST = handle("apply", 10, async (body, { userId, db }) => {
   if (sourceHead !== row.commit_sha || !targetHead) return fail("Source or target branch changed or is unavailable", 409);
   const prClaim = await transitionProposalStatus(db, { id: row.id, userId, from: "committed", to: "pr_pending" });
   if (!prClaim) return fail("A pull request is already being opened or was already created for this proposal", 409);
-  const pr = await gh(token, `${api}/pulls`, { method: "POST", body: JSON.stringify({
+  const pr = await gh<GitHubPullRequest>(token, `${api}/pulls`, { method: "POST", body: JSON.stringify({
     title: q.title, head: row.working_branch, base: q.base,
     body: `Proposed by Dokter Repo and explicitly approved. Proposal: ${row.id}`,
   }) });
+  if (!pr || typeof pr.html_url !== "string" || !/^https:\/\/github\.com\//.test(pr.html_url)) {
+    throw new Error("GitHub returned an invalid pull request response.");
+  }
   const { error: prSaveError } = await db.from("change_proposals").update({ status: "pr_opened", pull_request_url: pr.html_url })
     .eq("id", row.id).eq("user_id", userId).eq("status", "pr_pending");
   if (prSaveError) return NextResponse.json({ url: pr.html_url, warning: "Pull request opened, but proposal status could not be saved. Do not retry this proposal." }, { status: 202 });
