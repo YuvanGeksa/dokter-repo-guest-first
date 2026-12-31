@@ -10,6 +10,7 @@ require('./github-access.test.ts');
 require('./github-client.test.ts');
 require('./provider-error.test.ts');
 require('./glass.test.ts');
+require('./layout.test.ts');
 require('./gemini.test.ts');
 require('./router.test.ts');
 require('./repository-activity.test.ts');

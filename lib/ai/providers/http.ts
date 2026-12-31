@@ -102,24 +102,55 @@ function statusMessage(status: number, upstream: string, reason: string) {
   }
 }
 
+function retryDelay(response: Response | undefined, attempt: number) {
+  const retryAfter = response?.headers.get("retry-after");
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const parsed = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed <= 8_000 ? parsed : null;
+  }
+  const ceiling = Math.min(4_000, 500 * 2 ** attempt);
+  return Math.floor(ceiling * (0.65 + Math.random() * 0.7));
+}
+
 export async function providerFetch(
   url: string,
   init: RequestInit,
   context: ProviderErrorContext = {},
+  policy: { timeoutMs?: number; maxRetries?: number } = {},
 ) {
   const secrets = headerSecrets(init.headers);
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      ...init,
-      cache: "no-store",
-      signal: AbortSignal.timeout(40_000),
-    });
-  } catch (error) {
-    const timedOut = error instanceof Error && (error.name === "TimeoutError" || /timed out|timeout/i.test(error.message));
+  const retryStatuses = new Set([408, 429, 500, 502, 503, 504]);
+  const maxRetries = Math.max(0, Math.min(2, policy.maxRetries ?? 2));
+  const timeoutMs = Math.max(1_000, Math.min(40_000, policy.timeoutMs ?? 40_000));
+  let response: Response | undefined;
+  let networkError: unknown;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      response = await fetch(url, {
+        ...init,
+        cache: "no-store",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      networkError = undefined;
+    } catch (error) {
+      networkError = error;
+      response = undefined;
+    }
+
+    const retryable = response ? retryStatuses.has(response.status) : true;
+    if (attempt >= maxRetries || !retryable) break;
+    const delay = retryDelay(response, attempt);
+    if (delay === null) break; // Retry-After exceeds the bounded retry budget.
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+
+  if (!response) {
+    const timedOut = networkError instanceof Error && (networkError.name === "TimeoutError" || /timed out|timeout/i.test(networkError.message));
     throw new ProviderError(
       timedOut
-        ? "The provider request timed out after 40 seconds. Try again."
+        ? `The provider request timed out after ${Math.round(timeoutMs / 1000)} seconds. Automatic routing can try another configured provider.`
         : "Could not connect to the provider. Check network or DNS access and try again.",
       timedOut ? 504 : 503,
       true,
@@ -143,7 +174,7 @@ export async function providerFetch(
   const id = requestIdentifier(response.headers, secrets);
   const baseMessage = statusMessage(response.status, message, reason);
   const withId = id ? `${baseMessage} Request ID: ${id}.` : baseMessage;
-  const retryable = response.status === 408 || response.status === 429 || response.status === 504 || response.status >= 500;
+  const retryable = retryStatuses.has(response.status);
   throw new ProviderError(withId, response.status, retryable, { ...context, requestId: id, reason: reason || undefined });
 }
 

@@ -41,3 +41,18 @@ test("issue read errors identify the separate Issues permission", async () => {
 test("pull request read errors identify the separate Pull requests permission", async () => {
   await expectForbidden("/repos/owner/repo/pulls?state=open", {}, "Pull requests: Read-only");
 });
+
+
+test("GitHub 422 validation errors identify the failing endpoint without exposing credentials", async () => {
+  const secret = "ghp_test_secret_that_must_not_be_logged";
+  globalThis.fetch = async () => Response.json({ message: "Validation Failed" }, { status: 422 });
+  try {
+    await assert.rejects(
+      () => gh(secret, "/repos/owner/repo/commits?sha=feature%2Fone&per_page=5"),
+      (error: unknown) => error instanceof Error
+        && error.message.includes("GET /repos/owner/repo/commits")
+        && error.message.includes("Validation Failed")
+        && !error.message.includes(secret),
+    );
+  } finally { globalThis.fetch = originalFetch; }
+});

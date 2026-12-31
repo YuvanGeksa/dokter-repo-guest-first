@@ -74,3 +74,35 @@ test("provider invalid successful JSON is classified as retryable upstream failu
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("providerFetch retries a transient 503 once and returns the successful response", async () => {
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return calls === 1
+      ? Response.json({ error: { message: "capacity temporarily unavailable" } }, { status: 503, headers: { "retry-after": "0" } })
+      : Response.json({ candidates: [] });
+  };
+  try {
+    const result = await providerFetch("https://provider.example", {});
+    assert.deepEqual(result, { candidates: [] });
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("providerFetch caps retries for persistent 429 and 503 responses", async () => {
+  for (const status of [429, 503]) {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return Response.json({ error: { message: "busy" } }, { status, headers: { "retry-after": "0" } });
+    };
+    await assert.rejects(providerFetch("https://provider.example", {}), (error: unknown) =>
+      error instanceof ProviderError && error.status === status && error.retryable);
+    assert.equal(calls, 3);
+  }
+  globalThis.fetch = originalFetch;
+});

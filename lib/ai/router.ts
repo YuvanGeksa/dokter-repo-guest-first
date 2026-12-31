@@ -6,6 +6,7 @@ import type { AgentMessage, ToolSpec } from "./providers/types";
 
 const CATALOG_TTL = 5 * 60_000;
 const catalogCache = new Map<string, { expiresAt: number; models: string[] }>();
+const catalogPending = new Map<string, Promise<string[]>>();
 const compatibilityTool: ToolSpec = {
   name: "dokter_repo_tool_compatibility_check",
   description: "A no-side-effect compatibility probe. Do not perform any other action.",
@@ -41,6 +42,10 @@ export const listToolModels = async (provider: Usable, key: string) => {
   if (cached && cached.expiresAt > Date.now()) return [...cached.models];
   if (cached) catalogCache.delete(cacheKey);
 
+  const pending = catalogPending.get(cacheKey);
+  if (pending) return [...await pending];
+
+  const task = (async () => {
   const listed = await adapters[provider].listModels(key);
   const candidates = [...new Set(listed.filter((model) => typeof model === "string" && toolCapable[provider].test(model)))];
   const models: string[] = [];
@@ -69,6 +74,13 @@ export const listToolModels = async (provider: Usable, key: string) => {
   }
   catalogCache.set(cacheKey, { expiresAt: now + CATALOG_TTL, models });
   return [...models];
+  })();
+  catalogPending.set(cacheKey, task);
+  try {
+    return [...await task];
+  } finally {
+    if (catalogPending.get(cacheKey) === task) catalogPending.delete(cacheKey);
+  }
 };
 
 /** Resolve a model for one explicit provider without ever substituting another provider or model. */

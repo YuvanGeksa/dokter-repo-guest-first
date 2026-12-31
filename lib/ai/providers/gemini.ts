@@ -8,6 +8,8 @@ const headers = (key: string) => ({ "x-goog-api-key": key, "content-type": "appl
 const PROBE_NAME = "dokter_repo_function_check";
 const CACHE_TTL = 10 * 60_000;
 const cache = new Map<string, { expiresAt: number; models: string[] }>();
+const pendingDiscovery = new Map<string, Promise<string[]>>();
+const MAX_MODELS_TO_VERIFY = 4;
 
 type Part = {
   text?: string;
@@ -144,12 +146,17 @@ function requestBody(request: ProviderRequest) {
   };
 }
 
-async function generateRaw(model: string, request: ProviderRequest, key: string): Promise<GeminiResponse> {
+async function generateRaw(
+  model: string,
+  request: ProviderRequest,
+  key: string,
+  policy?: { timeoutMs?: number; maxRetries?: number },
+): Promise<GeminiResponse> {
   return providerFetch(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
     method: "POST",
     headers: headers(key),
     body: JSON.stringify(requestBody(request)),
-  }, { provider: "gemini", model }) as Promise<GeminiResponse>;
+  }, { provider: "gemini", model }, policy) as Promise<GeminiResponse>;
 }
 
 function isSpecializedModel(model: string) {
@@ -177,7 +184,11 @@ function stageOf(data: GeminiResponse, model: string) {
   return "UNKNOWN";
 }
 
-export async function probeGeminiFunctionCalling(model: string, key: string) {
+export async function probeGeminiFunctionCalling(
+  model: string,
+  key: string,
+  policy?: { timeoutMs?: number; maxRetries?: number },
+) {
   const userMessage: AgentMessage = {
     role: "user",
     content: "Call the supplied function exactly once with an empty object, then use its result to reply OK.",
@@ -187,7 +198,7 @@ export async function probeGeminiFunctionCalling(model: string, key: string) {
     messages: [userMessage],
     tools: [{ name: PROBE_NAME, description: "Verifies the function-calling interface.", parameters: { type: "object", properties: {} } }],
     toolChoice: "required",
-  }, key);
+  }, key, policy);
   const candidate = first.candidates?.[0];
   const replay = candidate?.content;
   const parts = replay?.parts ?? [];
@@ -237,7 +248,7 @@ export async function probeGeminiFunctionCalling(model: string, key: string) {
         toolName: call.name,
       })),
     ],
-  }, key);
+  }, key, policy);
   const secondCandidate = second.candidates?.[0];
   const finalParts = secondCandidate?.content?.parts ?? [];
   const finalText = finalParts.filter((part) => typeof part.text === "string" && !part.thought).map((part) => part.text).join("").trim();
@@ -252,7 +263,7 @@ export async function probeGeminiFunctionCalling(model: string, key: string) {
   return { ok: true, modelStage: stage, detail: "Text generation, function calling, thought-signature replay and function-response continuation all passed." };
 }
 
-async function discoverModels(key: string) {
+async function discoverModelsUncached(key: string) {
   const cacheKey = createHash("sha256").update(key).digest("hex");
   const cached = cache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return [...cached.models];
@@ -279,21 +290,23 @@ async function discoverModels(key: string) {
       if (!id) return false;
       const name = item.name ?? "";
       const description = item.description ?? "";
-      return !isSpecializedModel(id) && !isSpecializedModel(name) &&
+      // Gemma is a separate model family and is not accepted by the
+      // repository-tool registry; do not spend probe requests on it.
+      return /^gemini-/i.test(id) && !isSpecializedModel(id) && !isSpecializedModel(name) &&
         !isPreviewModel(id) && !isPreviewModel(name) && !/\b(?:preview|experimental)\b/i.test(description) &&
         // Google has deprecated 3.5 Flash; its alias routes to 3.6 with
         // breaking API behavior, so do not offer it as an independent choice.
         !/^gemini-3\.5-flash(?:-|$)/.test(id);
     })
     .map(apiModelId)
-    .filter((id): id is string => Boolean(id)))];
+    .filter((id): id is string => Boolean(id)))].slice(0, MAX_MODELS_TO_VERIFY);
 
   const compatible: Array<{ id: string; stable: boolean }> = [];
   for (let offset = 0; offset < candidates.length; offset += 4) {
     const batch = candidates.slice(offset, offset + 4);
     const results = await Promise.all(batch.map(async (id) => {
       try {
-        const probe = await probeGeminiFunctionCalling(id, key);
+        const probe = await probeGeminiFunctionCalling(id, key, { timeoutMs: 12_000, maxRetries: 1 });
         if (!probe.ok) return null;
         return { id, stable: probe.modelStage === "STABLE" };
       } catch (error) {
@@ -318,6 +331,21 @@ async function discoverModels(key: string) {
   }
   cache.set(cacheKey, { expiresAt: now + CACHE_TTL, models: ordered });
   return ordered;
+}
+
+async function discoverModels(key: string) {
+  const cacheKey = createHash("sha256").update(key).digest("hex");
+  const cached = cache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return [...cached.models];
+  const pending = pendingDiscovery.get(cacheKey);
+  if (pending) return [...await pending];
+  const task = discoverModelsUncached(key);
+  pendingDiscovery.set(cacheKey, task);
+  try {
+    return [...await task];
+  } finally {
+    if (pendingDiscovery.get(cacheKey) === task) pendingDiscovery.delete(cacheKey);
+  }
 }
 
 export async function diagnoseGeminiFunctionCalling(model: string, key: string) {

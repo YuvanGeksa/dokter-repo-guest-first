@@ -393,8 +393,10 @@ export default function AgentPage() {
         </div>
         {provider !== "auto" && !selectedCatalog?.connected && <Link href="/settings" className="inline-flex items-center gap-1 text-indigo-200 hover:text-white">Connect in Settings <ArrowUpRight size={12}/></Link>}
       </div>
-      {provider !== "auto" && selectedCatalog?.error && <p role="status" className="mt-3 rounded-lg border border-amber-200/15 bg-amber-200/[.05] px-3 py-2 text-xs text-amber-100">Model discovery failed: {selectedCatalog.error}</p>}
-      {provider !== "auto" && selectedCatalog?.connected && selectedCatalog.loaded && selectedCatalog.models.length === 0 && !selectedCatalog.error && <p role="status" className="mt-3 rounded-lg border border-amber-200/15 bg-amber-200/[.05] px-3 py-2 text-xs leading-5 text-amber-100">This API key is saved, but no model passed the live repository tool-calling check. Verify model access, API availability, and quota in the provider account, then refresh models.</p>}
+      {provider !== "auto" && catalogBusy && <p role="status" className="mt-3 text-xs text-slate-300">Discovering models and checking repository tool compatibility. This can take a little while.</p>}
+      {provider !== "auto" && selectedCatalog?.connected && selectedCatalog.loaded && selectedCatalog.models.length === 0 && !selectedCatalog.error && !catalogBusy && <p role="status" className="mt-3 text-xs text-amber-100">No verified model currently supports the repository tools for this provider key.</p>}
+      {provider !== "auto" && selectedCatalog?.error && <p role="status" className="mt-3 rounded-lg border border-amber-200/15 bg-amber-200/[.05] px-3 py-2 text-xs text-amber-100">Model discovery failed: {selectedCatalog.error} Use Refresh models to retry.</p>}
+
       {catalogError && <p role="status" className="mt-2 text-xs text-amber-100">{catalogError}</p>}
       {!repo && <p className="mt-3 text-xs text-slate-400">Select a repository to start. Need to connect GitHub? <Link className="text-indigo-200 hover:text-white" href="/repositories">Open repositories <ArrowUpRight className="inline" size={12}/></Link></p>}
     </section>

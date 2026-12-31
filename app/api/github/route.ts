@@ -93,34 +93,36 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
   if (q.op === "branches") return json({ branches: (await gh(token, `${base}/branches?per_page=100`)).map((b: { name: string; commit: { sha: string } }) => ({ name: b.name, sha: b.commit.sha })) });
   if (q.op === "overview") {
     const warnings: string[] = [];
-    const optionalRead = async (label: string, path: string) => {
+    const readPart = async (label: string, path: string) => {
       try {
-        return await gh(token, path);
+        return { value: await gh(token, path), error: null as string | null };
       } catch (reason) {
-        // Keep independent activity cards useful when a GitHub App has only
-        // granted a subset of read permissions (for example, Contents but not Issues).
-        if (reason instanceof ProviderError && [403, 404].includes(reason.status)) {
-          warnings.push(`${label}: ${reason.message}`);
-          return null;
-        }
-        throw reason;
+        const message = reason instanceof Error ? reason.message : "Unknown GitHub API error";
+        const status = reason instanceof ProviderError ? ` (HTTP ${reason.status})` : "";
+        warnings.push(`${label}${status}: ${message}`);
+        return { value: null, error: message };
       }
     };
-    const [pullsRaw, allIssuesRaw, commitsRaw, pullCountRaw, issueCountRaw] = await Promise.all([
-      optionalRead("Pull requests", `${base}/pulls?state=open&per_page=5`),
-      optionalRead("Issues", `${base}/issues?state=open&per_page=10`),
-      optionalRead("Commits", `${base}/commits?sha=${encodeURIComponent(q.branch)}&per_page=5`),
-      optionalRead("Pull request count", `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:pr is:open`)}&per_page=1`),
-      optionalRead("Issue count", `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:issue is:open`)}&per_page=1`),
+    // Each endpoint is isolated: a 422 or permission failure must not discard
+    // data returned successfully by the other independent GitHub resources.
+    const [pullsResult, issuesResult, commitsResult, pullCountResult, issueCountResult] = await Promise.all([
+      readPart("Pull requests", `${base}/pulls?state=open&per_page=5`),
+      readPart("Issues", `${base}/issues?state=open&per_page=10`),
+      readPart("Commits", `${base}/commits?sha=${encodeURIComponent(q.branch)}&per_page=5`),
+      readPart("Pull request count", `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:pr is:open`)}&per_page=1`),
+      readPart("Issue count", `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:issue is:open`)}&per_page=1`),
     ]);
+    const pullsRaw = pullsResult.value;
+    const allIssuesRaw = issuesResult.value;
+    const commitsRaw = commitsResult.value;
     const pulls = Array.isArray(pullsRaw) ? pullsRaw : [];
     const allIssues = Array.isArray(allIssuesRaw) ? allIssuesRaw : [];
     const commits = Array.isArray(commitsRaw) ? commitsRaw : [];
-    const pullCount = pullCountRaw && typeof pullCountRaw.total_count === "number"
-      ? pullCountRaw.total_count
+    const pullCount = pullCountResult.value && typeof pullCountResult.value.total_count === "number"
+      ? pullCountResult.value.total_count
       : pullsRaw && pulls.length < 5 ? pulls.length : null;
-    const issueCount = issueCountRaw && typeof issueCountRaw.total_count === "number"
-      ? issueCountRaw.total_count
+    const issueCount = issueCountResult.value && typeof issueCountResult.value.total_count === "number"
+      ? issueCountResult.value.total_count
       : allIssuesRaw && allIssues.length < 10
         ? allIssues.filter((item: { pull_request?: unknown }) => !item.pull_request).length
         : null;
@@ -131,12 +133,19 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
       issues: allIssues.filter((item: { pull_request?: unknown }) => !item.pull_request).slice(0, 5).map((item: { number: number; title: string; html_url: string; updated_at?: string }) => ({ number: item.number, title: item.title, url: item.html_url, updatedAt: item.updated_at })),
       commits: commits.map((item: { sha: string; html_url: string; commit?: { message?: string; author?: { name?: string; date?: string } | null } }) => ({
         sha: item.sha,
-        message: (item.commit?.message ?? "").split("\n")[0],
+        message: (item.commit?.message ?? "").split("\\n")[0],
         author: item.commit?.author?.name ?? "Unknown author",
         date: item.commit?.author?.date ?? "",
         url: item.html_url,
       })),
       warnings,
+      endpointStatus: {
+        pulls: pullsResult.error ? "error" : "ok",
+        issues: issuesResult.error ? "error" : "ok",
+        commits: commitsResult.error ? "error" : "ok",
+        pullCount: pullCountResult.error ? "error" : "ok",
+        issueCount: issueCountResult.error ? "error" : "ok",
+      },
     });
   }
   if (q.op === "tree") {

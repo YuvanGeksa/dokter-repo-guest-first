@@ -25,6 +25,7 @@ test("Gemini model discovery paginates and requires a complete tool-call round-t
           models: [
             { name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] },
             model("gemini-3.5-flash"),
+            model("gemma-4-26b-a4b-it"),
             model("gemini-3.8-flash-preview"),
             model("gemini-3.8-tts"),
             model("gemini-embed", ["embedContent"]),
@@ -67,6 +68,8 @@ test("Gemini model discovery paginates and requires a complete tool-call round-t
     assert.deepEqual(models, ["gemini-3.8-flash", "gemini-3.6-flash"]);
     assert.equal(requests.filter((request) => request.url.includes("/models?")).length, 2);
     assert.equal(requests.some((request) => request.url.includes("gemini-3.5-flash")), false);
+    assert.equal(requests.some((request) => request.url.includes("gemma-4-26b-a4b-it")), false);
+    assert.equal(models.some((id) => id.startsWith("gemma-")), false);
     assert.equal(models.includes("gemini-3.4-pro-deprecated"), false);
     assert.equal(models.includes("gemini-3.2-flash-invalid"), false);
     assert.equal(models.includes("gemini-3.7-flash-lab"), false);

@@ -43,7 +43,11 @@ export async function gh(token: string, path: string, init: RequestInit = {}) {
     }
     throw new ProviderError("GitHub refused the request. Check the App installation and its requested permissions.", 403);
   }
-  if (res.status === 422) throw new ProviderError(`GitHub rejected the request: ${(await res.json().catch(() => ({}))).message ?? "validation failed"}`, 422);
+  if (res.status === 422) {
+    const message = (await res.json().catch(() => ({}))).message ?? "validation failed";
+    const safePath = path.split("?")[0].replace(/[^A-Za-z0-9_./-]/g, "");
+    throw new ProviderError(`GitHub validation failed for ${((init.method ?? "GET").toUpperCase())} ${safePath}: ${String(message).slice(0, 240)}`, 422);
+  }
   if (res.status === 404 || res.status === 409) throw new ProviderError("Not found, empty, or not accessible to the app", 404);
   throw new ProviderError(`GitHub request failed (${res.status})`, 502);
 }

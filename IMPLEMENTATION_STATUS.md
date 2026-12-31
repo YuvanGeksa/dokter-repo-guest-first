@@ -232,3 +232,48 @@ All operations still pass through the existing server-side canonical diff, appro
 - TypeScript syntax transpilation passed for the four changed TS/TSX source/test files (0 syntax diagnostics).
 - Added focused test cases for create-only-on-new-path, overwrite-only-on-existing-path, partial edit, delete, and staged diff state.
 - Full test execution, lint, project typecheck, and production build were not completed because `npm ci` timed out and left dependencies incomplete. No live GitHub write was attempted.
+
+
+## 12. Agent layout, Gemini resilience, and Repository Pulse — 2026-12-31
+
+This update records the targeted changes applied to the uploaded `dokter-repo-final.zip` source.
+
+### Agent layout
+
+- The application frame now explicitly occupies the available width, clips horizontal overflow, and uses border-box sizing.
+- The desktop sidebar has an explicit flex basis in both expanded and rail modes. The main content uses a zero-basis flexible column with `min-width: 0`, preventing intrinsic child width from forcing an oversized flex row.
+- A stable scrollbar gutter prevents the main column from changing width when vertical overflow appears/disappears.
+- Existing `app-main` container queries are retained. Agent grids continue to respond to the actual content column, not just the browser viewport. The change does not claim a browser-based viewport sweep; desktop-site behavior still needs a real browser check.
+
+### Gemini discovery and request resilience
+
+- Gemini discovery now excludes non-`gemini-` model families before function-calling probes. In particular, `gemma-4-26b-a4b-it` is not offered as a Gemini repository-tools model by this adapter; its presence in a deployed UI is evidence that the deployment may be running a different/older source snapshot or catalog path.
+- Gemini discovery is bounded to the first eight eligible catalog candidates and probes at concurrency two instead of probing the full catalogue in batches of four. Only models that complete the existing function-call and continuation probe are cached and returned.
+- Concurrent discovery requests for the same provider/key share one in-flight promise. Cache keys remain SHA-256 digests; raw API keys are not stored as cache keys.
+- Provider HTTP requests now retry a bounded number of times for 408, 429, 500, 502, 503 and 504 responses, with exponential backoff and jitter. A valid `Retry-After` is honored when it fits the bounded wait budget; longer retry windows are surfaced rather than retried prematurely. Each attempt retains a 40-second timeout. Retries do not remove the upstream outage or guarantee success.
+- Existing automatic routing continues only after retryable discovery/execution failures and checks each configured provider's discovered tool-compatible models. Manual selection remains pinned to the selected provider/model and does not silently fall back.
+- Agent UI now explains active discovery, empty compatible catalogues, and discovery errors, and retains the existing refresh action.
+
+### GitHub Repository Pulse
+
+- GitHub HTTP 422 errors now identify the request method and endpoint path without including authorization headers or tokens.
+- Each Repository Pulse endpoint (pull requests, issues, commits, pull-request count and issue count) is handled independently. An endpoint failure adds a diagnostic warning and does not discard successful endpoint data.
+- Unknown counts remain `null` rather than being presented as zero. The UI includes a per-panel refresh action and preserves successful cards when another endpoint fails.
+
+### Regression coverage added or extended
+
+- Layout flex sizing, stable scrollbar gutter and container-query contract.
+- Gemini Gemma-family exclusion.
+- Provider transient 503 retry and bounded persistent 429/503 retries.
+- GitHub 422 endpoint diagnostics and secret non-disclosure.
+- Existing router tests cover retryable automatic fallback and explicit/manual model resolution without silent provider substitution.
+- Repaired `tests/runner.test.cjs`: the uploaded archive contained Gemini TypeScript test code in the `.cjs` runner entrypoint, so the declared `npm test` command could not execute the intended suite. It is now a CommonJS aggregator that loads the test modules.
+
+### Verification state for this update
+
+- `npm ci` was attempted twice and did not complete; the offline retry confirms the required `zod` tarball is not in the local npm cache. The project dependency tree is therefore unavailable.
+- Full `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` cannot honestly be reported as passed in this environment until dependencies install successfully.
+- Focused tests executed with the globally available TypeScript compiler and a temporary `server-only` stub: **29 passed, 0 failed** across Gemini, routing, provider HTTP, GitHub client and layout contract tests.
+- A source transpilation scan passed for **71 `.ts` / `.tsx` files with 0 syntax diagnostics**. This is syntax verification, not a semantic project typecheck.
+- The full test aggregator was attempted but stops at the missing `zod` package because `npm ci` could not complete. The standard `npm test` command is therefore not verified end-to-end.
+- No live Gemini, GitHub, Supabase, or Vercel credentials were used. Live provider outage behavior, actual GitHub 422 source, viewport rendering and deployed-source parity remain external verification items.
