@@ -4,8 +4,8 @@ import { gh } from "../lib/github/client";
 
 const originalFetch = globalThis.fetch;
 
-async function expectForbidden(path: string, init: RequestInit, expected: string) {
-  globalThis.fetch = async () => new Response(null, { status: 403 });
+async function expectForbidden(path: string, init: RequestInit, expected: string, headers?: Record<string, string>) {
+  globalThis.fetch = async () => new Response(null, { status: 403, headers });
   try {
     await assert.rejects(() => gh("token", path, init), (error: unknown) =>
       error instanceof Error && error.message.includes(expected));
@@ -22,4 +22,22 @@ test("repository read permission errors identify Contents read access", async ()
 
 test("pull request write permission errors identify Pull requests write access", async () => {
   await expectForbidden("/repos/owner/repo/pulls", { method: "POST", body: "{}" }, "Pull requests: Read and write");
+});
+
+
+test("GitHub reports the exact accepted permission set when its API returns the diagnostic header", async () => {
+  await expectForbidden(
+    "/repos/owner/repo/git/trees/main?recursive=1",
+    {},
+    "contents=read",
+    { "x-accepted-github-permissions": "contents=read" },
+  );
+});
+
+test("issue read errors identify the separate Issues permission", async () => {
+  await expectForbidden("/repos/owner/repo/issues?state=open", {}, "Issues: Read-only");
+});
+
+test("pull request read errors identify the separate Pull requests permission", async () => {
+  await expectForbidden("/repos/owner/repo/pulls?state=open", {}, "Pull requests: Read-only");
 });

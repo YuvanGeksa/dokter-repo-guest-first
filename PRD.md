@@ -290,14 +290,14 @@ On a public hosted instance, users must trust the operator and its server enviro
 - `get_workflow_logs` (only when run and permission permit log access)
 - `get_pull_request`
 
-### 8.2 Write tools — approval required
+### 8.2 Agent file-operation tools — approval required
 
-- `create_branch`
-- `create_file`
-- `update_file`
-- `delete_file`
-- `create_commit`
-- `create_pull_request`
+- `create_file` — create a path that does not exist.
+- `overwrite_file` — replace the complete contents of an existing text file.
+- `edit_file` — replace one exact, unique text section in an existing file.
+- `delete_file` — remove an existing file.
+
+The agent tools only stage proposed changes. Branch creation, commit creation, and Pull Request creation are server-side GitHub operations that run only after the corresponding explicit user approval.
 
 ### 8.3 Write safety flow
 

@@ -241,9 +241,10 @@ export default function AgentPage() {
 
   const selectedHead = useMemo(() => branches.find((b) => b.name === branch), [branches, branch]);
   const selectedCatalog = provider === "auto" ? undefined : catalog[provider];
+  const savedProviderCount = Object.values(catalog).filter((item) => item.connected).length;
   const providerStatus = provider === "auto"
-    ? `${Object.values(catalog).filter((item) => item.connected).length} provider connected`
-    : selectedCatalog?.connected ? "API key connected" : "Not connected";
+    ? `${savedProviderCount} provider key${savedProviderCount === 1 ? "" : "s"} saved`
+    : selectedCatalog?.connected ? "API key saved" : "Not connected";
 
   function selectProvider(next: ProviderChoice) {
     setProvider(next);
@@ -347,12 +348,12 @@ export default function AgentPage() {
     setActualModel("");
   }
 
-  return <div className="mx-auto flex max-w-[1440px] flex-col gap-5">
+  return <div className="agent-page mx-auto flex w-full min-w-0 max-w-[1440px] flex-col gap-5">
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
         <p className="eyebrow tracking-[.18em]">REPOSITORY ENGINEER WORKSPACE</p>
         <h1 className="mt-2 text-[28px] font-semibold tracking-[-.035em] text-white sm:text-[32px]">AI Agent</h1>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-300">Investigate architecture, trace bugs, and review repository changes with a tool-aware AI assistant.</p>
+        <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-300">Read repository files, trace bugs, and create, edit, overwrite, or delete files through a reviewable change proposal.</p>
       </div>
       <button type="button" onClick={newConversation} disabled={busy || messages.length === 0} className="secondary-button disabled:opacity-40"><Plus size={15}/> New chat</button>
     </div>
@@ -362,7 +363,7 @@ export default function AgentPage() {
         <div><h2 className="text-sm font-semibold text-white">Workspace configuration</h2><p className="mt-1 text-xs text-slate-400">Choose a repository context and an AI route.</p></div>
         <span className="inline-flex items-center gap-2 rounded-full border border-emerald-300/15 bg-emerald-300/[.06] px-3 py-1.5 text-xs text-emerald-100"><span className="guest-dot"/>{providerStatus}</span>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="agent-config-grid grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <label className="block min-w-0"><span className="mb-2 block text-[13px] font-medium text-slate-300">Repository</span>
           <select aria-label="Repository" value={repo} disabled={busy} onChange={(e) => { setRepo(e.target.value); newConversation(); }} className={field}>
             <option value="">Choose repository</option>{repos.map((r) => <option key={r.name} value={r.name}>{r.name}</option>)}
@@ -388,11 +389,12 @@ export default function AgentPage() {
       </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400"><span className="inline-flex items-center gap-1.5"><GitBranch size={13}/>{branch || "No branch selected"}</span>
-          {provider === "auto" ? <span>Automatic uses connected providers in server routing priority.</span> : <span>{selectedCatalog?.connected ? `${selectedCatalog.models.length} tool-compatible models discovered` : "Provider key is not connected."}</span>}
+          {provider === "auto" ? <span>Automatic checks saved providers for a model that passes the repository tool-calling check.</span> : <span>{selectedCatalog?.connected ? `${selectedCatalog.models.length} tool-compatible models discovered` : "Provider key is not connected."}</span>}
         </div>
         {provider !== "auto" && !selectedCatalog?.connected && <Link href="/settings" className="inline-flex items-center gap-1 text-indigo-200 hover:text-white">Connect in Settings <ArrowUpRight size={12}/></Link>}
       </div>
       {provider !== "auto" && selectedCatalog?.error && <p role="status" className="mt-3 rounded-lg border border-amber-200/15 bg-amber-200/[.05] px-3 py-2 text-xs text-amber-100">Model discovery failed: {selectedCatalog.error}</p>}
+      {provider !== "auto" && selectedCatalog?.connected && selectedCatalog.loaded && selectedCatalog.models.length === 0 && !selectedCatalog.error && <p role="status" className="mt-3 rounded-lg border border-amber-200/15 bg-amber-200/[.05] px-3 py-2 text-xs leading-5 text-amber-100">This API key is saved, but no model passed the live repository tool-calling check. Verify model access, API availability, and quota in the provider account, then refresh models.</p>}
       {catalogError && <p role="status" className="mt-2 text-xs text-amber-100">{catalogError}</p>}
       {!repo && <p className="mt-3 text-xs text-slate-400">Select a repository to start. Need to connect GitHub? <Link className="text-indigo-200 hover:text-white" href="/repositories">Open repositories <ArrowUpRight className="inline" size={12}/></Link></p>}
     </section>
@@ -414,7 +416,7 @@ export default function AgentPage() {
           {messages.length === 0 && <div className="mx-auto flex max-w-xl flex-col items-center py-12 text-center sm:py-16">
             <div className="grid size-14 place-items-center rounded-[20px] border border-indigo-200/20 bg-gradient-to-br from-indigo-200/15 to-teal-200/10 text-indigo-100 shadow-[0_0_42px_rgba(105,133,255,.12)]"><Sparkles size={23}/></div>
             <h3 className="mt-5 text-lg font-semibold tracking-tight text-white">What should we investigate?</h3>
-            <p className="mt-2 max-w-md text-sm leading-6 text-slate-300">Ask a question in plain language. Dokter Repo will inspect relevant files and show its engineering steps as they happen.</p>
+            <p className="mt-2 max-w-md text-sm leading-6 text-slate-300">Ask it to inspect the code or make a change. The Agent can create, edit, overwrite, and delete repository files, then shows the exact diff for your approval before committing to a separate branch.</p>
             <div className="mt-6 grid w-full gap-2 sm:grid-cols-2">
               {["Explain the repository architecture", "Trace how authentication works", "Find the cause of a bug", "Review this repository for issues"].map((prompt) => <button key={prompt} type="button" disabled={!repo || !selectedHead} onClick={() => setDraft(prompt)} className="group rounded-xl border border-white/[.09] bg-white/[.035] px-4 py-3.5 text-left text-[13px] text-slate-300 transition hover:border-indigo-200/25 hover:bg-indigo-200/[.06] hover:text-white disabled:opacity-40">{prompt} <ArrowUpRight className="float-right mt-0.5 text-slate-500 transition group-hover:text-indigo-100" size={14}/></button>)}
             </div>

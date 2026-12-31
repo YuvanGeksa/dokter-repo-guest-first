@@ -31,11 +31,17 @@ type GeminiResponse = {
   responseId?: string;
 };
 
-function apiModelId(model: GeminiModel) {
-  // baseModelId is the ID Google instructs clients to pass to generateContent.
-  return typeof model.baseModelId === "string" && model.baseModelId.trim()
-    ? model.baseModelId
-    : undefined;
+export function apiModelId(model: GeminiModel) {
+  // Some current stable base-model entries omit baseModelId and only expose
+  // `name: "models/<model-id>"`. The name field is still the canonical model
+  // resource returned by models.list, so use it as a safe fallback.
+  const candidates = [model.baseModelId, model.name];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || !candidate.trim()) continue;
+    const id = candidate.trim().replace(/^models\//, "");
+    if (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) return id;
+  }
+  return undefined;
 }
 
 function rawFunctionCalls(replay: unknown) {

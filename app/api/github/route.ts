@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { decryptApiKey } from "@/lib/crypto/key-vault";
+import { ProviderError } from "@/lib/ai/providers/http";
 import { gh } from "@/lib/github/client";
 import { hasInstalledRepositoryAccess, listInstalledRepositories } from "@/lib/github/access";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
@@ -91,16 +92,41 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
   const base = `/repos/${q.repo}`;
   if (q.op === "branches") return json({ branches: (await gh(token, `${base}/branches?per_page=100`)).map((b: { name: string; commit: { sha: string } }) => ({ name: b.name, sha: b.commit.sha })) });
   if (q.op === "overview") {
-    const [pulls, allIssues, commits, pullCount, issueCount] = await Promise.all([
-      gh(token, `${base}/pulls?state=open&per_page=5`),
-      gh(token, `${base}/issues?state=open&per_page=10`),
-      gh(token, `${base}/commits?sha=${encodeURIComponent(q.branch)}&per_page=5`),
-      gh(token, `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:pr is:open`)}&per_page=1`),
-      gh(token, `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:issue is:open`)}&per_page=1`),
+    const warnings: string[] = [];
+    const optionalRead = async (label: string, path: string) => {
+      try {
+        return await gh(token, path);
+      } catch (reason) {
+        // Keep independent activity cards useful when a GitHub App has only
+        // granted a subset of read permissions (for example, Contents but not Issues).
+        if (reason instanceof ProviderError && [403, 404].includes(reason.status)) {
+          warnings.push(`${label}: ${reason.message}`);
+          return null;
+        }
+        throw reason;
+      }
+    };
+    const [pullsRaw, allIssuesRaw, commitsRaw, pullCountRaw, issueCountRaw] = await Promise.all([
+      optionalRead("Pull requests", `${base}/pulls?state=open&per_page=5`),
+      optionalRead("Issues", `${base}/issues?state=open&per_page=10`),
+      optionalRead("Commits", `${base}/commits?sha=${encodeURIComponent(q.branch)}&per_page=5`),
+      optionalRead("Pull request count", `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:pr is:open`)}&per_page=1`),
+      optionalRead("Issue count", `/search/issues?q=${encodeURIComponent(`repo:${q.repo} is:issue is:open`)}&per_page=1`),
     ]);
+    const pulls = Array.isArray(pullsRaw) ? pullsRaw : [];
+    const allIssues = Array.isArray(allIssuesRaw) ? allIssuesRaw : [];
+    const commits = Array.isArray(commitsRaw) ? commitsRaw : [];
+    const pullCount = pullCountRaw && typeof pullCountRaw.total_count === "number"
+      ? pullCountRaw.total_count
+      : pullsRaw && pulls.length < 5 ? pulls.length : null;
+    const issueCount = issueCountRaw && typeof issueCountRaw.total_count === "number"
+      ? issueCountRaw.total_count
+      : allIssuesRaw && allIssues.length < 10
+        ? allIssues.filter((item: { pull_request?: unknown }) => !item.pull_request).length
+        : null;
     return json({
-      pullCount: typeof pullCount.total_count === "number" ? pullCount.total_count : pulls.length,
-      issueCount: typeof issueCount.total_count === "number" ? issueCount.total_count : allIssues.filter((item: { pull_request?: unknown }) => !item.pull_request).length,
+      pullCount,
+      issueCount,
       pulls: pulls.map((item: { number: number; title: string; html_url: string; head?: { ref?: string }; updated_at?: string }) => ({ number: item.number, title: item.title, url: item.html_url, branch: item.head?.ref ?? "branch unavailable", updatedAt: item.updated_at })),
       issues: allIssues.filter((item: { pull_request?: unknown }) => !item.pull_request).slice(0, 5).map((item: { number: number; title: string; html_url: string; updated_at?: string }) => ({ number: item.number, title: item.title, url: item.html_url, updatedAt: item.updated_at })),
       commits: commits.map((item: { sha: string; html_url: string; commit?: { message?: string; author?: { name?: string; date?: string } | null } }) => ({
@@ -110,6 +136,7 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
         date: item.commit?.author?.date ?? "",
         url: item.html_url,
       })),
+      warnings,
     });
   }
   if (q.op === "tree") {

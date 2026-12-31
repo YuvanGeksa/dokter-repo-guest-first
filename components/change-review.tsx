@@ -69,8 +69,8 @@ export function ChangeReview({ proposalId, repo, branch, changes }: Proposal) {
   }
 
   return <section className="glass-panel space-y-3 rounded-[26px] p-5">
-    <h2 className="text-sm font-semibold">Proposed changes: {changes.length} {changes.length === 1 ? "file" : "files"}</h2>
-    <p className="break-all text-xs muted">{repo}, from {branch}</p>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold">File operations awaiting approval</h2><span className="rounded-full border border-amber-200/20 bg-amber-200/[.06] px-2.5 py-1 text-[11px] text-amber-100">{changes.length} {changes.length === 1 ? "file" : "files"}</span></div>
+    <p className="break-all text-xs muted">{repo}, from {branch}. Review the exact diff below; nothing is written to GitHub until you approve.</p>
     {changes.map((c) => {
       const lines = diff(c.before, c.after);
       return <details key={c.path} open={changes.length === 1}>
@@ -80,8 +80,8 @@ export function ChangeReview({ proposalId, repo, branch, changes }: Proposal) {
     })}
     {!done.branch ? <>
       <input aria-label="Commit message" value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} className="focus-ring w-full rounded-xl border border-white/10 bg-[#141a2a] px-4 py-3 text-sm" />
-      <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} /> I reviewed every file and approve writing these changes to a new branch.</label>
-      <button disabled={!approved || busy || !!receipt || title.trim().length < 3} onClick={approveAndCommit} className="secondary-button disabled:opacity-40">{busy ? "Approving and committing…" : receipt ? "Approval issued — verify before retrying" : "Approve and commit to new branch"}</button>
+      <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} /> I reviewed every file operation and approve creating, editing, overwriting, or deleting these files on a new branch.</label>
+      <button disabled={!approved || busy || !!receipt || title.trim().length < 3} onClick={approveAndCommit} className="secondary-button disabled:opacity-40">{busy ? "Approving and committing…" : receipt ? "Approval issued — verify before retrying" : "Approve file changes and commit to new branch"}</button>
       {commitAttempted && error && <p role="status" className="text-xs text-amber-100">This approval may already have been consumed. Do not replay it. Check GitHub for a new dokter-repo branch; if no matching commit exists, run the agent again to create a fresh proposal.</p>}
     </> : <>
       <p className="break-all text-xs">Committed {done.commit?.slice(0, 7)} to {done.branch}.</p>

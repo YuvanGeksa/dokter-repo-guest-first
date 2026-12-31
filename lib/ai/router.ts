@@ -103,6 +103,7 @@ export async function routeAuto<T>(
 ): Promise<T> {
   let configured = 0;
   let lastRetryable: ProviderError | undefined;
+  const providersWithoutModels: string[] = [];
   for (const provider of priority) {
     const key = keys[provider];
     if (!key) continue;
@@ -116,7 +117,10 @@ export async function routeAuto<T>(
       continue;
     }
     const model = pickDefault(provider, models);
-    if (!model) continue;
+    if (!model) {
+      providersWithoutModels.push(`${provider}: no model passed the repository tool-calling compatibility check`);
+      continue;
+    }
     try {
       return await run(provider, model, key);
     } catch (error) {
@@ -127,5 +131,6 @@ export async function routeAuto<T>(
 
   if (lastRetryable) throw lastRetryable;
   if (!configured) throw new ProviderError("No provider API key is saved. Add a provider key in Settings first.", 400);
-  throw new ProviderError("No configured provider exposes a compatible model for repository tools. Check the provider's model access and settings.", 422);
+  const detail = providersWithoutModels.length ? ` Details: ${providersWithoutModels.join("; ")}.` : "";
+  throw new ProviderError(`No configured provider exposes a compatible model for repository tools.${detail} Check model access, API availability, and provider settings.`, 422);
 }

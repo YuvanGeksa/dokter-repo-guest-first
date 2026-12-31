@@ -156,7 +156,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      <main inert={open} className="min-w-0 flex-1">
+      <main inert={open} className="app-main min-w-0 flex-1">
         <header className="topbar glass sticky top-3 z-30 mb-5 flex min-h-[66px] items-center justify-between rounded-xl px-4 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
             <button ref={menu} type="button" onClick={() => setOpen(true)} aria-label="Open navigation" aria-expanded={open} aria-controls="drawer" className="topbar-icon lg:hidden"><Menu size={18} /></button>

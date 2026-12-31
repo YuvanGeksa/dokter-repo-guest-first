@@ -178,7 +178,7 @@ The test runner now uses the already-declared TypeScript dependency and Node's b
 - Configure Supabase URL/anon key and keep `SUPABASE_SERVICE_ROLE_KEY` server-only.
 - Set independent 32-byte Base64 values for `BYOK_ENCRYPTION_KEY_BASE64` and `APPROVAL_RECEIPT_SECRET_BASE64`; do not reuse one key for both purposes.
 - Set `NEXT_PUBLIC_SITE_URL`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and `GITHUB_APP_SLUG`.
-- Current GitHub App setup needs Metadata read-only, Contents read/write, and Pull requests read/write permissions for the current workflow; install it only on repositories intended to be available.
+- GitHub App permissions should follow least privilege: Metadata read-only and Contents read-only for repository inspection; Issues read-only and Pull requests read-only for activity cards; Contents read/write and Pull requests read/write only for approved branch commits and PR creation. Install the App only on repositories intended to be available, and approve permission changes on existing installations.
 - The current GitHub flow uses a GitHub App user authorization token, not installation-token exchange. GitHub documents that a GitHub App user access token can enumerate visible installations and list repositories for an installation; the repository listing endpoint requires Metadata read permission. This flow must still be verified with the real App configuration and a disposable repo.
 - User-facing model IDs and capability eligibility should be checked against the current provider catalog. The present capability regexes are conservative heuristics, not provider-certified capability data.
 
@@ -193,3 +193,42 @@ The test runner now uses the already-declared TypeScript dependency and Node's b
 7. Reassess the model capability registry and automatic routing with live provider catalogs, context limits, quotas and actual tool-call tests.
 
 **Final status:** substantial security and integration code has been added, but installation, project checks, database migrations and live integrations remain unverified. This archive is suitable for continued engineering and verification, not a production-ready release claim.
+
+
+## 10. Targeted fixes — 2026-12-31
+
+This continuation addresses the Agent page issues reported from the deployed guest workspace:
+
+- **Agent responsive layout:** the app's main content column is now a named inline-size container. Agent configuration and Repository activity grids respond to the space left after the desktop sidebar, rather than the browser viewport alone. This prevents desktop breakpoints from forcing too many columns into a narrower content region, including when mobile Chrome requests the desktop site.
+- **Gemini model discovery:** `apiModelId()` now accepts the canonical `name` value (for example, `models/<model-id>`) when Google's model-list response omits `baseModelId`. It strips the resource prefix and validates the resulting ID before probing function calling.
+- **Automatic-provider diagnostics:** when configured providers return no model that passes the repository tool-calling check, the error now identifies which provider returned an empty compatible-model list. The Agent settings UI distinguishes saved API keys from confirmed working models and warns when a key has no compatible discovered models.
+- **GitHub permission diagnostics:** repository 403 errors now prefer GitHub's `X-Accepted-GitHub-Permissions` header when present. Fallback messages distinguish Contents, Issues, Pull requests, and installation Metadata access instead of labelling every repository 403 as missing Contents access.
+- **Repository activity resilience:** pull requests, issues, commits, and counts load independently. A missing permission for one card no longer hides successful results from the other cards; unavailable counts are displayed as unknown rather than incorrectly shown as zero.
+- **GitHub setup guide:** documented the minimum read permissions needed for Agent source inspection and activity cards, plus the separate write permissions needed for the approved branch/PR workflow. The guide now calls out that an existing installation must approve permission changes.
+
+### Focused verification
+
+- Added regression tests for Gemini model entries that contain `name` without `baseModelId`, clearer automatic routing diagnostics, the GitHub permission response header, and separate Issues / Pull requests read permissions.
+- Ran the focused Gemini, GitHub-client, and router test files: **21 tests passed**. Tests were run using the globally available TypeScript compiler and a temporary `server-only` test stub because the dependency installation did not complete.
+- A full `npm ci`, repository-wide lint/typecheck, complete test suite, production build, and live API checks were **not completed**. `npm ci` timed out in this environment; the ZIP excludes its partially populated `node_modules` directory. Live GitHub App permissions and the encrypted Gemini credential are account-side settings and still require a redeployed end-to-end check.
+
+
+## 11. Explicit Agent file operations — 2026-12-31
+
+The repository Agent's write-tool contract is now explicit instead of asking the model to infer create-versus-overwrite behavior from a generic `write_file` operation:
+
+- `create_file` accepts only a path that does not currently exist.
+- `overwrite_file` accepts only an existing text file and replaces its full contents.
+- `edit_file` replaces one exact, unique text segment in an existing text file.
+- `delete_file` stages removal of an existing text file.
+- The system prompt tells the model to inspect repository content first, choose the matching operation, and never claim a write is complete before the server confirms the GitHub commit.
+- The review UI now explicitly says these are file operations awaiting approval and clarifies that approval covers create, edit, overwrite and delete.
+- `SETUP_GITHUB.md`, `README.md`, and the PRD write-tool section now document the same operations and permission requirement.
+
+All operations still pass through the existing server-side canonical diff, approval receipt, base-branch/file revalidation, one-time approval consumption, and isolated `dokter-repo/*` branch commit flow. The default/source branch is never written directly. Secret-bearing paths, `.github/workflows`, symlinks, binaries, and oversized files remain protected. GitHub App **Contents: Read and write** permission must be enabled and approved on the existing installation for accepted proposals to be committed.
+
+### Verification for this slice
+
+- TypeScript syntax transpilation passed for the four changed TS/TSX source/test files (0 syntax diagnostics).
+- Added focused test cases for create-only-on-new-path, overwrite-only-on-existing-path, partial edit, delete, and staged diff state.
+- Full test execution, lint, project typecheck, and production build were not completed because `npm ci` timed out and left dependencies incomplete. No live GitHub write was attempted.

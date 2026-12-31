@@ -139,3 +139,18 @@ test("manual model resolution preserves the exact requested provider model and n
   assert.equal(resolveManualModel("openai", "gpt-4.1-mini", ["gpt-4.1-mini"]), "gpt-4.1-mini");
   assert.throws(() => resolveManualModel("anthropic", "claude-explicit-unavailable", ["claude-fable-5-2"]), /no fallback was attempted/);
 });
+
+
+test("automatic routing explains when configured models fail the repository tool-calling check", async () => {
+  const oldGemini = adapters.gemini.listModels;
+  adapters.gemini.listModels = async () => [];
+  try {
+    await assert.rejects(
+      routeAuto({ gemini: "gemini-no-tool-models-test-key" }, async () => "unreachable"),
+      (error: unknown) => error instanceof ProviderError &&
+        error.message.includes("gemini: no model passed the repository tool-calling compatibility check"),
+    );
+  } finally {
+    adapters.gemini.listModels = oldGemini;
+  }
+});

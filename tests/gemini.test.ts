@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gemini, toGeminiContents } from "../lib/ai/providers/gemini";
+import { apiModelId, gemini, toGeminiContents } from "../lib/ai/providers/gemini";
 import { ProviderError } from "../lib/ai/providers/http";
 import { pickDefault } from "../lib/ai/providers/registry";
 import type { AgentMessage } from "../lib/ai/providers/types";
@@ -23,7 +23,7 @@ test("Gemini model discovery paginates and requires a complete tool-call round-t
         ? { models: [model("gemini-3.6-flash")] }
         : {
           models: [
-            model("gemini-3.8-flash"),
+            { name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] },
             model("gemini-3.5-flash"),
             model("gemini-3.8-flash-preview"),
             model("gemini-3.8-tts"),
@@ -75,6 +75,15 @@ test("Gemini model discovery paginates and requires a complete tool-call round-t
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test("Gemini accepts canonical model names when baseModelId is omitted", () => {
+  assert.equal(apiModelId({ name: "models/gemini-3.8-flash" }), "gemini-3.8-flash");
+  assert.equal(apiModelId({ name: "gemini-3.8-flash" }), "gemini-3.8-flash");
+  assert.equal(apiModelId({ baseModelId: "gemini-3.8-flash" }), "gemini-3.8-flash");
+  assert.equal(apiModelId({ baseModelId: "bad model id", name: "models/gemini-3.8-flash" }), "gemini-3.8-flash");
+  assert.equal(apiModelId({ name: "models/not a valid model id" }), undefined);
 });
 
 test("Gemini preserves exact assistant parts and matches parallel responses by name, ID and order", () => {
