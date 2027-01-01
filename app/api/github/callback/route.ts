@@ -19,7 +19,9 @@ export async function GET(req: NextRequest) {
 
     const code = req.nextUrl.searchParams.get("code");
     const state = req.nextUrl.searchParams.get("state");
-    if (!code || !state || req.cookies.get("gh_state")?.value !== `${state}.${user.id}`) return back("?error=state");
+    const [cookieState, cookieUserId, codeVerifier] = (req.cookies.get("gh_state")?.value ?? "").split(".");
+    if (!code || !state || state !== cookieState || cookieUserId !== user.id ||
+        !codeVerifier || !/^[A-Za-z0-9_-]{40,100}$/.test(codeVerifier)) return back("?error=state");
 
     const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
       method: "POST",
@@ -29,11 +31,27 @@ export async function GET(req: NextRequest) {
         client_id: process.env.GITHUB_CLIENT_ID,
         client_secret: process.env.GITHUB_CLIENT_SECRET,
         code,
+        code_verifier: codeVerifier,
       }),
     });
     if (!tokenResponse.ok) return back("?error=token");
-    const tokenData = await tokenResponse.json() as { access_token?: string; error?: string };
+    const tokenData = await tokenResponse.json() as {
+      access_token?: string;
+      expires_in?: number;
+      refresh_token?: string;
+      refresh_token_expires_in?: number;
+      error?: string;
+    };
     if (!tokenData.access_token) return back("?error=token");
+    const hasRefreshToken = typeof tokenData.refresh_token === "string" && tokenData.refresh_token.length > 0;
+    if (hasRefreshToken && (!Number.isSafeInteger(tokenData.expires_in) || Number(tokenData.expires_in) <= 0 ||
+        !Number.isSafeInteger(tokenData.refresh_token_expires_in) || Number(tokenData.refresh_token_expires_in) <= 0)) {
+      return back("?error=token");
+    }
+    if (tokenData.expires_in !== undefined && (!Number.isSafeInteger(tokenData.expires_in) || tokenData.expires_in <= 0 || !hasRefreshToken)) {
+      // Never persist an expiring access token that the server cannot rotate.
+      return back("?error=token");
+    }
 
     const accessToken = tokenData.access_token;
     const githubUser = await gh(accessToken, "/user") as GitHubUser;
@@ -78,14 +96,24 @@ export async function GET(req: NextRequest) {
       if (restoreError) throw restoreError;
     }
 
-    const { ciphertext, iv, authTag } = encryptApiKey(accessToken);
+    const access = encryptApiKey(accessToken);
+    const refresh = hasRefreshToken ? encryptApiKey(tokenData.refresh_token!) : null;
+    const now = Date.now();
     const { error: saveError } = await db.from("github_connections").upsert({
       user_id: user.id,
       github_user_id: githubUser.id,
       login: githubUser.login,
-      ciphertext,
-      iv,
-      auth_tag: authTag,
+      ciphertext: access.ciphertext,
+      iv: access.iv,
+      auth_tag: access.authTag,
+      access_token_expires_at: tokenData.expires_in ? new Date(now + tokenData.expires_in * 1000).toISOString() : null,
+      refresh_token_ciphertext: refresh?.ciphertext ?? null,
+      refresh_token_iv: refresh?.iv ?? null,
+      refresh_token_auth_tag: refresh?.authTag ?? null,
+      refresh_token_expires_at: refresh && tokenData.refresh_token_expires_in
+        ? new Date(now + tokenData.refresh_token_expires_in * 1000).toISOString()
+        : null,
+      refresh_lock_until: null,
       updated_at: new Date().toISOString(),
     });
     if (saveError) throw saveError;

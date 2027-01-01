@@ -3,7 +3,8 @@ import { z } from "zod";
 import { ProviderError } from "@/lib/ai/providers/http";
 import type { ToolSpec } from "@/lib/ai/providers/types";
 import { gh } from "@/lib/github/client";
-import type { GitHubBlob, GitHubCommitHistoryItem, GitHubTree, GitHubTreeEntry } from "@/lib/github/types";
+import type { GitHubCommitHistoryItem, GitHubTree, GitHubTreeEntry } from "@/lib/github/types";
+import { parseGitHubBlob } from "@/lib/github/blob";
 
 export type RepoContext = {
   token: string;
@@ -69,12 +70,12 @@ const read = async (c: RepoContext, sha: string, maxBytes = 100_000) => {
   let pending = c.blobCache.get(sha);
   if (!pending) {
     pending = (async () => {
-      const blob = await gh<GitHubBlob>(c.token, `/repos/${c.repo}/git/blobs/${sha}`);
-      if (!blob || typeof blob !== "object" || typeof blob.content !== "string" || typeof blob.size !== "number" || blob.encoding !== "base64") {
-        throw new Error("GitHub returned an invalid blob response.");
+      const response = await gh<unknown>(c.token, `/repos/${c.repo}/git/blobs/${sha}`);
+      const decoded = parseGitHubBlob(response, maxBytes);
+      if (!decoded.ok) {
+        throw new Error(decoded.reason === "too_large" ? "File is too large to send to the model." : "GitHub returned an invalid blob response.");
       }
-      const bytes = Buffer.from(blob.content, "base64");
-      return { content: bytes.toString("utf8"), size: Math.max(blob.size, bytes.byteLength) };
+      return decoded.blob;
     })().catch((error) => {
       c.blobCache?.delete(sha);
       throw error;
@@ -127,19 +128,17 @@ export async function runTool(c: RepoContext, name: string, raw: unknown): Promi
     let searched = 0;
     for (let i = 0; i < scan.length; i += 10) {
       const batch = await Promise.all(scan.slice(i, i + 10).map(async (f) => {
-        try {
-          const content = await read(c, f.sha, 60_000);
-          if (content.includes("\0")) return { path: f.path, lines: [] as string[] };
-          searched++;
-          return { path: f.path, lines: content.split("\n") };
-        } catch { return { path: f.path, lines: [] as string[] }; }
+        const content = await read(c, f.sha, 60_000);
+        if (content.includes("\0")) return { path: f.path, lines: [] as string[] };
+        searched++;
+        return { path: f.path, lines: content.split("\n") };
       }));
       for (const f of batch) f.lines.forEach((l, n) => { if (l.toLowerCase().includes(needle)) hits.push(`${f.path}:${n + 1}: ${l.trim().slice(0, 200)}`); });
     }
     return `${hits.slice(0, 50).join("\n") || "No matches"}\n(contents searched in ${searched} of ${files.length} files)`;
   } catch (error) {
     // An expired GitHub session or rate limit ends the run; other failures go back to the model.
-    if (error instanceof ProviderError && (error.status === 409 || error.status === 429)) throw error;
+    if (error instanceof ProviderError && [401, 409, 429].includes(error.status)) throw error;
     return `Error: ${redact(error instanceof Error ? error.message : "Repository tool failed.")}`;
   }
 }

@@ -59,23 +59,32 @@ function withRequestId(message: string, headers: Headers) {
 export async function ghWithMeta<T = unknown>(token: string, path: string, init: RequestInit = {}): Promise<GitHubResponse<T>> {
   const method = (init.method ?? "GET").toUpperCase();
   const endpoint = safeEndpoint(path);
+  const headers = new Headers(init.headers);
+  headers.set("authorization", `Bearer ${token}`);
+  headers.set("accept", "application/vnd.github+json");
+  headers.set("x-github-api-version", "2022-11-28");
+  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+  const timeoutSignal = AbortSignal.timeout(20_000);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
   const res = await fetch(`https://api.github.com${path}`, {
     ...init,
-    headers: {
-      ...(init.headers as Record<string, string> | undefined),
-      authorization: `Bearer ${token}`,
-      accept: "application/vnd.github+json",
-      "x-github-api-version": "2022-11-28",
-      ...(init.body ? { "content-type": "application/json" } : {}),
-    },
+    headers,
     cache: "no-store",
-    signal: AbortSignal.timeout(20_000),
-  }).catch(() => { throw new ProviderError("GitHub is unreachable. Check network access and try again.", 504); });
+    signal,
+  }).catch((error: unknown) => {
+    if (init.signal?.aborted) throw new ProviderError("GitHub request was cancelled before completion.", 499);
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      throw new ProviderError(`GitHub request ${method} ${endpoint} timed out after 20 seconds.`, 504, true);
+    }
+    throw new ProviderError("GitHub is unreachable. Check network access and try again.", 504, true);
+  });
 
   if (res.ok) {
     let data: unknown = null;
     if (res.status !== 204) {
-      const text = await res.text();
+      let text: string;
+      try { text = await res.text(); }
+      catch { throw new ProviderError(`GitHub response body could not be read for ${method} ${endpoint}.`, 502, true); }
       if (text) {
         try { data = JSON.parse(text); }
         catch { throw new ProviderError(`GitHub returned invalid JSON for ${method} ${endpoint}.`, 502); }
@@ -91,7 +100,7 @@ export async function ghWithMeta<T = unknown>(token: string, path: string, init:
   const doc = parsed.documentationUrl ? ` Documentation: ${parsed.documentationUrl}.` : "";
 
   if (res.status === 401) {
-    throw new ProviderError(withRequestId("GitHub session expired. Connect GitHub again.", res.headers), 409);
+    throw new ProviderError(withRequestId("GitHub returned HTTP 401: the user authorization is expired or revoked. Reconnect GitHub to continue.", res.headers), 401);
   }
   if (res.status === 429 || res.headers.get("x-ratelimit-remaining") === "0" ||
       (res.status === 403 && (res.headers.has("retry-after") || /rate limit|secondary rate/i.test(parsed.message)))) {
@@ -131,8 +140,11 @@ export async function ghWithMeta<T = unknown>(token: string, path: string, init:
       422,
     );
   }
-  if (res.status === 404 || res.status === 409) {
-    throw new ProviderError(withRequestId(`GitHub resource ${method} ${endpoint} was not found or is not accessible to this installation.`, res.headers), 404);
+  if (res.status === 404) {
+    throw new ProviderError(withRequestId(`GitHub resource ${method} ${endpoint} was not found or is not accessible to this installation (HTTP 404).`, res.headers), 404);
+  }
+  if (res.status === 409) {
+    throw new ProviderError(withRequestId(`GitHub reported a conflict for ${method} ${endpoint} (HTTP 409): ${parsed.message}`, res.headers), 409);
   }
   throw new ProviderError(withRequestId(`GitHub request ${method} ${endpoint} failed (HTTP ${res.status}): ${parsed.message}${detail}${doc}`, res.headers), 502);
 }

@@ -4,8 +4,11 @@ import { runChange, writable } from "../lib/agent/changes";
 import type { RepoContext } from "../lib/agent/tools";
 
 test("changes are staged only for safe paths and unique matches", async () => {
-  globalThis.fetch = async () => Response.json({ content: Buffer.from("a = 1\nb = 1\n").toString("base64") });
-  const ctx: RepoContext = { token: "t", repo: "o/r", branch: "main", sha: "s", tree: [{ path: "x.ts", type: "blob", sha: "1" }] };
+  const source = "a = 1\nb = 1\n";
+  globalThis.fetch = async () => Response.json({
+    size: Buffer.byteLength(source), encoding: "base64", content: Buffer.from(source).toString("base64"),
+  });
+  const ctx: RepoContext = { token: "t", repo: "o/r", branch: "main", sha: "s", tree: [{ path: "x.ts", type: "blob", mode: "100644", sha: "1" }] };
   for (const path of [".env", "../x", ".github/workflows/ci.yml", "/tmp/x", "a\\b", ".git/config"]) assert.equal(writable(path), false);
   assert.match(await runChange(ctx, "edit_file", { path: "x.ts", old_text: "= 1", new_text: "= 2" }), /exactly once/);
   await runChange(ctx, "edit_file", { path: "x.ts", old_text: "a = 1", new_text: "a = 2" });
@@ -15,16 +18,20 @@ test("changes are staged only for safe paths and unique matches", async () => {
 
 test("changes reject secret-bearing files and symlink targets", async () => {
   globalThis.fetch = async (url) => String(url).includes("/trees/")
-    ? Response.json({ tree: [{ path: "linked", type: "blob", mode: "120000", sha: "link" }, { path: "config.ts", type: "blob", mode: "100644", sha: "cfg" }] })
-    : Response.json({ content: Buffer.from('const apiKey = "abcdefgh12345678";').toString("base64") });
+    ? Response.json({ truncated: false, tree: [{ path: "linked", type: "blob", mode: "120000", sha: "link" }, { path: "config.ts", type: "blob", mode: "100644", sha: "cfg" }] })
+    : Response.json({
+      size: Buffer.byteLength('const apiKey = "abcdefgh12345678";'), encoding: "base64",
+      content: Buffer.from('const apiKey = "abcdefgh12345678";').toString("base64"),
+    });
   const ctx: RepoContext = { token: "t", repo: "o/r", branch: "main", sha: "s" };
   assert.match(await runChange(ctx, "delete_file", { path: "linked" }), /symbolic links/);
   assert.match(await runChange(ctx, "edit_file", { path: "config.ts", old_text: "abcdefgh", new_text: "redacted" }), /secret-like values/);
 });
 
 test("file operations distinguish create, full overwrite, partial edit, and delete", async () => {
+  const source = "export const version = 1;\nexport const name = 'demo';\n";
   globalThis.fetch = async () => Response.json({
-    content: Buffer.from("export const version = 1;\nexport const name = 'demo';\n").toString("base64"),
+    size: Buffer.byteLength(source), encoding: "base64", content: Buffer.from(source).toString("base64"),
   });
   const ctx: RepoContext = {
     token: "t", repo: "o/r", branch: "main", sha: "s",

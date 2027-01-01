@@ -21,12 +21,13 @@ test("agent execution budgets have safe configurable bounds", () => {
 
 test("agent runs tools, blocks secret files and redacts values", async () => {
   const oldFetch = globalThis.fetch;
+  const secretSource = 'const apiKey = "abcdefgh12345678";';
   globalThis.fetch = async (url) => String(url).includes("/trees/")
     ? Response.json({ truncated: false, tree: [
       { path: ".env", type: "blob", sha: "e", size: 20, mode: "100644" },
-      { path: "a.ts", type: "blob", sha: "a", size: 40, mode: "100644" },
+      { path: "a.ts", type: "blob", sha: "a", size: Buffer.byteLength(secretSource), mode: "100644" },
     ] })
-    : Response.json({ size: 40, encoding: "base64", content: Buffer.from('const apiKey = "abcdefgh12345678";').toString("base64") });
+    : Response.json({ size: Buffer.byteLength(secretSource), encoding: "base64", content: Buffer.from(secretSource).toString("base64") });
   let turn = 0;
   let results: string[] = [];
   const adapter: AIProviderAdapter = {
@@ -259,7 +260,8 @@ test("duplicate read_file calls share one repository read and still receive one 
     if (url.includes("/git/trees/")) return Response.json({ truncated: false, tree: [{ path: "src/app.ts", type: "blob", sha: "app", size: 30, mode: "100644" }] });
     if (url.includes("/git/blobs/app")) {
       blobReads++;
-      return Response.json({ size: 25, encoding: "base64", content: Buffer.from("export const app = true;").toString("base64") });
+      const source = "export const app = true;";
+      return Response.json({ size: Buffer.byteLength(source), encoding: "base64", content: Buffer.from(source).toString("base64") });
     }
     return Response.json({ message: "not found" }, { status: 404 });
   };
@@ -343,5 +345,64 @@ test("repeated duplicate tool cycles stop and request a final report without too
   assert.equal(turn, 4);
   assert.equal(finalTurnHadTools, false);
   assert.equal(replayedToolResponses, 3);
+});
+
+
+
+test("GitHub authentication and rate-limit failures stop the agent instead of being hidden as ordinary tool output", async () => {
+  const originalFetch = globalThis.fetch;
+  const adapter: AIProviderAdapter = {
+    listModels: async () => [],
+    generate: async () => ({
+      content: "",
+      replay: { role: "model", parts: [{ functionCall: { id: "list-files", name: "list_repository_files", args: {} } }] },
+      toolCalls: [{ id: "list-files", name: "list_repository_files", arguments: {} }],
+    }),
+  };
+  try {
+    for (const status of [401, 429]) {
+      globalThis.fetch = async () => Response.json({ message: status === 401 ? "Bad credentials" : "API rate limit exceeded" }, { status });
+      await assert.rejects(
+        runAgent({
+          adapter, model: "test", key: "key",
+          ctx: { token: "token", repo: "owner/repo", branch: "main", sha: "a".repeat(40) },
+          instruction: "List repository files", onStep: () => {},
+        }),
+        (error: unknown) => error instanceof ProviderError && error.status === status,
+      );
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("search tool propagates GitHub authentication and rate-limit failures", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("/git/trees/")) return Response.json({ truncated: false, tree: [
+      { path: "src/app.ts", type: "blob", mode: "100644", sha: "a".repeat(40), size: 20 },
+    ] });
+    return Response.json({ message: "Bad credentials" }, { status: 401 });
+  };
+  const adapter: AIProviderAdapter = {
+    listModels: async () => [],
+    generate: async () => ({
+      content: "", replay: {},
+      toolCalls: [{ id: "search", name: "search_repository", arguments: { query: "value" } }],
+    }),
+  };
+  try {
+    await assert.rejects(
+      runAgent({
+        adapter, model: "test", key: "key",
+        ctx: { token: "expired-token", repo: "owner/repo", branch: "main", sha: "a".repeat(40) },
+        instruction: "Search repository source", onStep: () => {},
+      }),
+      (error: unknown) => error instanceof ProviderError && error.status === 401,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 

@@ -38,6 +38,15 @@ test("issue read errors identify the separate Issues permission", async () => {
   await expectForbidden("/repos/owner/repo/issues?state=open", {}, "Issues: Read-only");
 });
 
+test("GitHub Issues 403 preserves the exact issues=read permission diagnostic", async () => {
+  await expectForbidden(
+    "/repos/owner/repo/issues?state=open&per_page=100",
+    {},
+    "issues=read",
+    { "x-accepted-github-permissions": "issues=read" },
+  );
+});
+
 test("pull request read errors identify the separate Pull requests permission", async () => {
   await expectForbidden("/repos/owner/repo/pulls?state=open", {}, "Pull requests: Read-only");
 });
@@ -99,4 +108,74 @@ test("GitHub list responses expose Link pagination metadata without exposing aut
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("GitHub 401 keeps the upstream authentication status and never includes the token", async () => {
+  const secret = "ghu_expired_test_token_12345678901234567890";
+  globalThis.fetch = async () => Response.json({ message: `Bad credentials ${secret}` }, { status: 401 });
+  try {
+    await assert.rejects(
+      () => gh(secret, "/user"),
+      (error: unknown) => error instanceof Error &&
+        "status" in error && error.status === 401 &&
+        /HTTP 401/.test(error.message) && /Reconnect GitHub/.test(error.message) &&
+        !error.message.includes(secret),
+    );
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("GitHub 404 is preserved as a missing or inaccessible resource, not an empty list", async () => {
+  globalThis.fetch = async () => Response.json({ message: "Not Found" }, { status: 404 });
+  try {
+    await assert.rejects(
+      () => gh("token", "/repos/owner/repo/issues"),
+      (error: unknown) => error instanceof Error && "status" in error && error.status === 404 && /HTTP 404/.test(error.message),
+    );
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("GitHub secondary rate limits preserve HTTP 429 and retry-after details", async () => {
+  globalThis.fetch = async () => Response.json({ message: "You have exceeded a secondary rate limit." }, {
+    status: 403,
+    headers: { "retry-after": "30" },
+  });
+  try {
+    await assert.rejects(
+      () => gh("token", "/repos/owner/repo/issues"),
+      (error: unknown) => error instanceof Error && "status" in error && error.status === 429 && /rate limit reached/i.test(error.message),
+    );
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("GitHub network timeouts are reported distinctly from permission failures", async () => {
+  globalThis.fetch = async () => { const error = new Error("aborted"); error.name = "TimeoutError"; throw error; };
+  try {
+    await assert.rejects(
+      () => gh("token", "/repos/owner/repo/issues"),
+      (error: unknown) => error instanceof Error && "status" in error && error.status === 504 && /timed out after 20 seconds/i.test(error.message),
+    );
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("GitHub successful responses with invalid JSON are rejected", async () => {
+  globalThis.fetch = async () => new Response("{not-json", { status: 200 });
+  try {
+    await assert.rejects(
+      () => gh("token", "/repos/owner/repo/issues"),
+      /GitHub returned invalid JSON for GET \/repos\/owner\/repo\/issues/,
+    );
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("GitHub requests preserve caller-provided Headers while enforcing auth and API headers", async () => {
+  globalThis.fetch = async (_input, init) => {
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("authorization"), "Bearer token");
+    assert.equal(headers.get("x-test-header"), "preserved");
+    assert.equal(headers.get("x-github-api-version"), "2022-11-28");
+    return Response.json({ ok: true });
+  };
+  try {
+    assert.deepEqual(await gh("token", "/user", { headers: new Headers({ "x-test-header": "preserved" }) }), { ok: true });
+  } finally { globalThis.fetch = originalFetch; }
 });

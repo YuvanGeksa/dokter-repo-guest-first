@@ -23,6 +23,7 @@ export default function RepositoriesPage() {
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [activity, setActivity] = useState<Record<string, RepositoryActivityWeek[]>>({});
+  const [activityWarnings, setActivityWarnings] = useState<string[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
   const kpiAnimationHasRun = useRef(false);
 
@@ -65,6 +66,7 @@ export default function RepositoriesPage() {
     const controller = new AbortController();
     let current = true;
     setActivity({});
+    setActivityWarnings([]);
     setActivityLoading(repositorySnapshot.length > 0);
 
     async function loadActivity() {
@@ -82,14 +84,38 @@ export default function RepositoriesPage() {
           const data = await response.json().catch(() => ({}));
           if (!response.ok) throw new Error(data.error || "Could not load repository activity");
           if (!current) return;
-          const next = Array.isArray(data.activities)
-            ? Object.fromEntries(data.activities.map((item: { repo: string; weeks: RepositoryActivityWeek[] }) => [item.repo, item.weeks]))
-            : {};
+          if (!Array.isArray(data.activities)) throw new Error("GitHub returned an invalid repository activity response.");
+          const next: Record<string, RepositoryActivityWeek[]> = {};
+          const warnings: string[] = [];
+          for (const item of data.activities as Array<{ repo?: unknown; weeks?: unknown; error?: { status?: unknown; message?: unknown } }>) {
+            if (typeof item?.repo !== "string" || !Array.isArray(item.weeks)) {
+              warnings.push("GitHub returned incomplete repository activity data.");
+              continue;
+            }
+            if (item.error && typeof item.error.message === "string") {
+              const status = typeof item.error.status === "number" ? ` (HTTP ${item.error.status})` : "";
+              warnings.push(`${item.repo}: ${item.error.message}${status}`);
+              continue;
+            }
+            const validWeeks = item.weeks.every((week) => week && typeof week === "object" &&
+              typeof week.week === "string" && Number.isFinite(Date.parse(week.week)) &&
+              typeof week.total === "number" && Number.isSafeInteger(week.total) && week.total >= 0);
+            if (!validWeeks) {
+              warnings.push(`${item.repo}: GitHub returned invalid commit activity data.`);
+              continue;
+            }
+            next[item.repo] = item.weeks as RepositoryActivityWeek[];
+          }
           setActivity((previous) => ({ ...previous, ...next }));
+          if (warnings.length) setActivityWarnings((previous) => [...new Set([...previous, ...warnings])].slice(0, 8));
         }
-      } catch {
-        // The list and its GitHub-derived KPIs remain useful even when GitHub
-        // has not prepared commit statistics or the activity endpoint fails.
+      } catch (error) {
+        // The list and its GitHub-derived KPIs remain useful when statistics
+        // fail, but keep an explicit warning instead of implying zero commits.
+        if (current && !controller.signal.aborted) {
+          const message = error instanceof Error ? error.message : "Could not load repository activity.";
+          setActivityWarnings((previous) => [...new Set([...previous, message])].slice(0, 8));
+        }
       } finally {
         if (current) setActivityLoading(false);
       }
@@ -132,6 +158,7 @@ export default function RepositoriesPage() {
       {!repo && account && account.installations.length === 0 && account.installUrl && <a className="secondary-button" href={account.installUrl}>Install GitHub App</a>}
       {!repo && account && <button className="secondary-button" onClick={() => {
         setActivity({});
+        setActivityWarnings([]);
         setActivityLoading(account.repos.length > 0);
         call<NonNullable<typeof account>>({ op: "repos" }, setAccount);
       }}>Refresh list</button>}

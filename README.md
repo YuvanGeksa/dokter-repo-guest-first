@@ -7,7 +7,7 @@ Dokter Repo is a self-hostable, GitHub-native AI repository assistant. It uses N
 1. Use Node.js 22 and npm.
 2. Copy `.env.example` to `.env.local` and configure Supabase, the server encryption key, approval receipt secret, and GitHub App authorization credentials.
 3. Enable **Allow anonymous sign-ins** in Supabase Authentication. Dokter Repo uses a guest-first workspace and does not show email/password login.
-4. Run every migration in `supabase/migrations/` in ascending order (`0001` through `0005`) in the Supabase SQL Editor.
+4. Run every migration in `supabase/migrations/` in ascending order (`0001` through `0006`) in the Supabase SQL Editor.
 5. Install and verify:
 
    ```bash

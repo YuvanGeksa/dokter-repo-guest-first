@@ -13,7 +13,7 @@ type Pull = { number: number; title: string; url: string; branch: string; update
 type Issue = { number: number; title: string; url: string; updatedAt?: string };
 type Commit = { sha: string; message: string; author: string; date: string; url: string };
 type EndpointFailure = {
-  kind: "permission_denied" | "repository_unavailable" | "rate_limited" | "network_error" | "error";
+  kind: "authentication_required" | "permission_denied" | "repository_unavailable" | "rate_limited" | "network_error" | "error";
   status: number | null;
   message: string;
   requiredPermission: string | null;

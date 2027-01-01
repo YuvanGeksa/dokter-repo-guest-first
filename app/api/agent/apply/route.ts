@@ -3,11 +3,12 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createApprovalReceipt, hashApprovalReceipt, safeHashEqual, verifyApprovalReceipt } from "@/lib/agent/approval";
 import { canonicalizeChanges, hashCanonicalChanges, isUnexpired, transitionProposalStatus, type ChangeRecord } from "@/lib/agent/proposals";
-import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { ProviderError } from "@/lib/ai/providers/http";
 import { gh } from "@/lib/github/client";
-import type { GitHubBranch, GitHubBlob, GitHubCreatedCommit, GitHubCreatedTree, GitHubGitCommit, GitHubPullRequest, GitHubTree, GitHubTreeEntry } from "@/lib/github/types";
+import type { GitHubBranch, GitHubCreatedCommit, GitHubCreatedTree, GitHubGitCommit, GitHubPullRequest, GitHubTree, GitHubTreeEntry } from "@/lib/github/types";
+import { parseGitHubBlob } from "@/lib/github/blob";
 import { hasInstalledRepositoryAccess } from "@/lib/github/access";
+import { getGitHubUserAccessToken } from "@/lib/github/session";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { fail, handle } from "@/lib/http/guard";
 import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -40,12 +41,6 @@ function storedChanges(row: ProposalRow): ChangeRecord[] {
   return changes;
 }
 
-async function getToken(db: AdminClient, userId: string): Promise<string | null> {
-  const { data, error } = await db.from("github_connections").select("ciphertext,iv,auth_tag").eq("user_id", userId).maybeSingle();
-  if (error) throw error;
-  return data ? decryptApiKey({ ciphertext: data.ciphertext, iv: data.iv, authTag: data.auth_tag }) : null;
-}
-
 async function branchHead(token: string, repo: string, branch: string): Promise<string | null> {
   const data = await gh<GitHubBranch>(token, `/repos/${repo}/branches/${encodeURIComponent(branch)}`).catch((error) => {
     if (error instanceof ProviderError && error.status === 404) return null;
@@ -76,14 +71,14 @@ async function verifyBaseFiles(token: string, repo: string, baseSha: string, cha
     if (!entry || entry.type !== "blob" || !["100644", "100755"].includes(entry.mode)) {
       throw new Error(`The reviewed file is missing or unsupported: ${change.path}`);
     }
-    const blob = await gh<GitHubBlob>(token, `/repos/${repo}/git/blobs/${entry.sha}`);
-    if (!blob || typeof blob !== "object" || typeof blob.content !== "string" || typeof blob.size !== "number" || blob.encoding !== "base64") {
-      throw new Error(`GitHub returned an invalid blob response for ${change.path}`);
+    const blob = await gh<unknown>(token, `/repos/${repo}/git/blobs/${entry.sha}`);
+    const decoded = parseGitHubBlob(blob, 100_000);
+    if (!decoded.ok) {
+      throw new Error(decoded.reason === "too_large"
+        ? `The reviewed file is too large: ${change.path}`
+        : `GitHub returned an invalid blob response for ${change.path}`);
     }
-    if (blob.size > 100_000) throw new Error(`The reviewed file is too large: ${change.path}`);
-    const bytes = Buffer.from(blob.content, "base64");
-    if (bytes.byteLength > 100_000) throw new Error(`The reviewed file is too large: ${change.path}`);
-    const actual = bytes.toString("utf8");
+    const actual = decoded.blob.content;
     if (actual.includes("\0") || actual !== change.before) throw new Error(`The reviewed file no longer matches the proposal: ${change.path}`);
   }
   return { parent, entries };
@@ -101,7 +96,7 @@ export const POST = handle("apply", 10, async (body, { userId, db }) => {
   try { changes = storedChanges(row); }
   catch { return fail("Proposal integrity check failed. Re-run the agent.", 409); }
 
-  const token = await getToken(db, userId);
+  const token = await getGitHubUserAccessToken(db, userId);
   if (!token) return fail("Connect GitHub first", 409);
   if (!(await hasInstalledRepositoryAccess(token, row.repo))) return fail("Repository is no longer included in an authorized GitHub App installation", 403);
   const api = `/repos/${row.repo}`;
@@ -148,7 +143,12 @@ export const POST = handle("apply", 10, async (body, { userId, db }) => {
 
     let base: Awaited<ReturnType<typeof verifyBaseFiles>>;
     try { base = await verifyBaseFiles(token, row.repo, row.base_sha, changes); }
-    catch (error) { return fail(error instanceof Error ? error.message : "Could not verify the reviewed files", 409); }
+    catch (error) {
+      // Preserve upstream authentication, permission, rate-limit and timeout
+      // statuses. Only proposal/file conflicts are reported as HTTP 409.
+      if (error instanceof ProviderError) throw error;
+      return fail(error instanceof Error ? error.message : "Could not verify the reviewed files", 409);
+    }
     if (await branchHead(token, row.repo, row.source_branch) !== row.base_sha) {
       await db.from("change_proposals").update({ status: "stale" }).eq("id", row.id).eq("user_id", userId).eq("status", "approved");
       return fail("The source branch changed during proposal verification. Run the agent again.", 409);

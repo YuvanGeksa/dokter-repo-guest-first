@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { decryptApiKey } from "@/lib/crypto/key-vault";
 import { ProviderError } from "@/lib/ai/providers/http";
 import { gh, ghWithMeta } from "@/lib/github/client";
-import type { GitHubBlob, GitHubBranchList, GitHubCommitHistoryItem, GitHubCommitActivityWeek, GitHubTree } from "@/lib/github/types";
+import type { GitHubBranchList, GitHubCommitHistoryItem } from "@/lib/github/types";
+import { parseGitHubTreeResponse } from "@/lib/github/tree";
+import { parseGitHubBlob } from "@/lib/github/blob";
+import { describeCommitActivityFailure, parseCommitActivity, pendingCommitActivityFailure } from "@/lib/github/commit-activity";
 import { assembleRepositoryPulse } from "@/lib/github/repository-activity";
 import { hasInstalledRepositoryAccess, listInstalledRepositories } from "@/lib/github/access";
+import { getGitHubUserAccessToken } from "@/lib/github/session";
 import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { fail, handle } from "@/lib/http/guard";
 
@@ -31,10 +34,11 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
     if (error) throw error;
     return NextResponse.json({ ok: true });
   }
-  const { data: row, error } = await db.from("github_connections").select("login,ciphertext,iv,auth_tag").eq("user_id", userId).maybeSingle();
+  const { data: row, error } = await db.from("github_connections").select("login").eq("user_id", userId).maybeSingle();
   if (error) throw error;
   if (!row) return fail("Connect GitHub first", 409);
-  const token = decryptApiKey({ ciphertext: row.ciphertext, iv: row.iv, authTag: row.auth_tag });
+  const token = await getGitHubUserAccessToken(db, userId);
+  if (!token) return fail("Connect GitHub first", 409);
   const json = (data: unknown) => NextResponse.json(data);
 
   if (q.op === "repos") {
@@ -57,7 +61,7 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
       return fail("One or more repositories are not included in a GitHub App installation authorized for this account", 403);
     }
 
-    const activities: { repo: string; weeks: { week: string; total: number }[] }[] = [];
+    const activities: { repo: string; weeks: { week: string; total: number }[]; error?: { status: number | null; message: string } }[] = [];
     // GitHub's commit-activity endpoint returns real weekly totals for the
     // default branch. Keep concurrency bounded for large installations.
     for (let offset = 0; offset < q.repositories.length; offset += 12) {
@@ -71,21 +75,13 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
             await new Promise((resolve) => setTimeout(resolve, 1_200));
             stats = await gh<unknown>(token, path);
           }
-          const weeks = Array.isArray(stats)
-            ? (stats as unknown[]).slice(-12).flatMap((item): { week: string; total: number }[] => {
-                if (!item || typeof item !== "object") return [];
-                const record = item as Partial<GitHubCommitActivityWeek>;
-                if (typeof record.week !== "number" || !Number.isFinite(record.week)
-                  || typeof record.total !== "number" || !Number.isFinite(record.total)) return [];
-                return [{ week: new Date(record.week * 1000).toISOString(), total: Math.max(0, Math.floor(record.total)) }];
-              })
-            : [];
+          const weeks = parseCommitActivity(stats);
+          if (weeks === null) return { repo: name, weeks: [], error: pendingCommitActivityFailure() };
           return { repo: name, weeks };
         } catch (reason) {
-          if (reason instanceof Error && "status" in reason && [403, 404, 422].includes(Number((reason as { status?: unknown }).status))) {
-            return { repo: name, weeks: [] };
-          }
-          throw reason;
+          // A chart failure is isolated to this repository, but is never
+          // presented as a successful zero-commit result.
+          return { repo: name, weeks: [], error: describeCommitActivityFailure(reason) };
         }
       }));
       activities.push(...result);
@@ -97,12 +93,12 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
   const base = `/repos/${q.repo}`;
   if (q.op === "branches") {
     const branches = await gh<GitHubBranchList>(token, `${base}/branches?per_page=100`);
-    if (!Array.isArray(branches)) return fail("GitHub returned an invalid branch list", 502);
-    return json({ branches: branches.flatMap((branch) =>
-      typeof branch?.name === "string" && branch.commit && typeof branch.commit.sha === "string"
-        ? [{ name: branch.name, sha: branch.commit.sha }]
-        : [],
-    ) });
+    if (!Array.isArray(branches) || !branches.every((branch) =>
+      branch && typeof branch.name === "string" && branch.name.length > 0 &&
+      branch.commit && typeof branch.commit.sha === "string" && /^[0-9a-f]{40}$/.test(branch.commit.sha))) {
+      return fail("GitHub returned an invalid branch list", 502);
+    }
+    return json({ branches: branches.map((branch) => ({ name: branch.name, sha: branch.commit.sha })) });
   }
   if (q.op === "overview") {
     const readPart = async (path: string) => {
@@ -126,34 +122,35 @@ export const POST = handle("github", 60, async (body, { userId, db }) => {
     return json(assembleRepositoryPulse({ pulls, issues, commits }));
   }
   if (q.op === "tree") {
-    const data = await gh<GitHubTree>(token, `${base}/git/trees/${q.sha}?recursive=1`);
-    if (!data || typeof data.truncated !== "boolean" || !Array.isArray(data.tree)) return fail("GitHub returned an invalid tree response", 502);
-    const entries = data.tree.flatMap((entry) => {
-      if (!entry || typeof entry.path !== "string" || typeof entry.type !== "string" || typeof entry.sha !== "string") return [];
-      return [{ path: entry.path, type: entry.type, sha: entry.sha, size: typeof entry.size === "number" ? entry.size : undefined }];
-    });
-    return json({ truncated: data.truncated, tree: entries });
+    const data = await gh<unknown>(token, `${base}/git/trees/${q.sha}?recursive=1`);
+    const parsedTree = parseGitHubTreeResponse(data);
+    if (!parsedTree) return fail("GitHub returned an invalid tree response", 502);
+    return json(parsedTree);
   }
   if (q.op === "blob") {
-    const data = await gh<GitHubBlob>(token, `${base}/git/blobs/${q.sha}`);
-    if (!data || typeof data.content !== "string" || typeof data.size !== "number" || data.encoding !== "base64") {
-      return fail("GitHub returned an invalid file response", 502);
+    const data = await gh<unknown>(token, `${base}/git/blobs/${q.sha}`);
+    const decoded = parseGitHubBlob(data, 200_000);
+    if (!decoded.ok) {
+      return decoded.reason === "too_large"
+        ? fail("File is larger than 200 KB", 413)
+        : fail("GitHub returned an invalid file response or inconsistent size metadata", 502);
     }
-    if (data.size > 200_000) return fail("File is larger than 200 KB", 413);
-    const bytes = Buffer.from(data.content, "base64");
-    if (bytes.byteLength > 200_000) return fail("File is larger than 200 KB", 413);
-    const text = bytes.toString("utf8");
-    return json({ content: text.includes("\0") ? "Binary file, not shown." : text });
+    return json({ content: decoded.blob.content.includes("\0") ? "Binary file, not shown." : decoded.blob.content });
   }
   const commits = await gh<GitHubCommitHistoryItem[]>(token, `${base}/commits?sha=${q.sha}&per_page=20`);
-  if (!Array.isArray(commits)) return fail("GitHub returned an invalid commit history", 502);
-  return json({ commits: commits.flatMap((commit: GitHubCommitHistoryItem) => {
-    if (!commit || typeof commit.sha !== "string" || !commit.commit || typeof commit.commit.message !== "string") return [];
-    return [{
-      sha: commit.sha,
-      message: commit.commit.message.split("\n")[0],
-      author: commit.commit.author?.name,
-      date: commit.commit.author?.date,
-    }];
-  }) });
+  if (!Array.isArray(commits) || !commits.every((commit) =>
+    commit && typeof commit.sha === "string" && /^[0-9a-f]{40}$/.test(commit.sha) &&
+    commit.commit && typeof commit.commit.message === "string" &&
+    (commit.commit.author === undefined || commit.commit.author === null ||
+      (typeof commit.commit.author === "object" &&
+        (commit.commit.author.name === undefined || typeof commit.commit.author.name === "string") &&
+        (commit.commit.author.date === undefined || typeof commit.commit.author.date === "string"))))) {
+    return fail("GitHub returned an invalid commit history", 502);
+  }
+  return json({ commits: commits.map((commit) => ({
+    sha: commit.sha,
+    message: commit.commit.message.split("\n")[0],
+    author: commit.commit.author?.name,
+    date: commit.commit.author?.date,
+  })) });
 });

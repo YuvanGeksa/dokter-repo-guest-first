@@ -43,7 +43,17 @@ function envInteger(value: string | undefined, fallback: number, minimum: number
   return Math.max(minimum, Math.min(maximum, Number(value)));
 }
 
-export function getAgentExecutionLimits(env: NodeJS.ProcessEnv = process.env): AgentExecutionLimits {
+type AgentExecutionEnvironment = {
+  DOKTER_AGENT_MAX_TURNS?: string;
+  DOKTER_AGENT_MAX_TOOL_CALLS?: string;
+  DOKTER_AGENT_TIMEOUT_MS?: string;
+};
+
+export function getAgentExecutionLimits(env: AgentExecutionEnvironment = {
+  DOKTER_AGENT_MAX_TURNS: process.env.DOKTER_AGENT_MAX_TURNS,
+  DOKTER_AGENT_MAX_TOOL_CALLS: process.env.DOKTER_AGENT_MAX_TOOL_CALLS,
+  DOKTER_AGENT_TIMEOUT_MS: process.env.DOKTER_AGENT_TIMEOUT_MS,
+}): AgentExecutionLimits {
   return {
     maxTurns: envInteger(env.DOKTER_AGENT_MAX_TURNS, DEFAULT_LIMITS.maxTurns, 6, 24),
     maxToolCalls: envInteger(env.DOKTER_AGENT_MAX_TOOL_CALLS, DEFAULT_LIMITS.maxToolCalls, 8, 40),
@@ -217,6 +227,7 @@ function createToolExecutor(
       onStep(label, failed ? "failed" : "done");
       return content;
     }).catch((error) => {
+      if (error instanceof ProviderError && [401, 409, 429].includes(error.status)) throw error;
       const content = toolError(error);
       if (name === "read_file" && typeof args.path === "string") unread.add(args.path);
       onStep(label, "failed");

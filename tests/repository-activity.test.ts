@@ -190,3 +190,31 @@ test("repository, rate-limit, network and generic GitHub failures get separate c
   assert.equal(pulse.endpointDetails.issues?.requiredPermission, null);
   assert.equal(pulse.endpointDetails.commits?.requiredPermission, null);
 });
+
+
+test("malformed successful endpoint payloads are reported as invalid responses, not zero counts", () => {
+  const pulse = assembleRepositoryPulse({
+    pulls: endpoint([null]),
+    issues: endpoint([sampleIssue(31)]),
+    commits: endpoint([sampleCommit("good-commit")]),
+  });
+  assert.equal(pulse.pullCount, null);
+  assert.equal(pulse.endpointStatus.pulls, "error");
+  assert.equal(pulse.endpointDetails.pulls?.status, 502);
+  assert.match(pulse.endpointDetails.pulls?.message ?? "", /invalid Pull Requests response/);
+  assert.equal(pulse.issueCount, 1);
+  assert.equal(pulse.commits.length, 1);
+});
+
+test("a GitHub 401 is distinguished from permission denial and empty repositories", () => {
+  const pulse = assembleRepositoryPulse({
+    pulls: { value: null, headers: null, error: "GitHub returned HTTP 401: authorization expired. Reconnect GitHub.", status: 401 },
+    issues: endpoint([sampleIssue(32)]),
+    commits: endpoint([sampleCommit("session-commit")]),
+  });
+  assert.equal(pulse.pullCount, null);
+  assert.equal(pulse.endpointStatus.pulls, "authentication_required");
+  assert.equal(pulse.endpointDetails.pulls?.requiredPermission, null);
+  assert.equal(pulse.issueCount, 1);
+  assert.equal(pulse.commits.length, 1);
+});

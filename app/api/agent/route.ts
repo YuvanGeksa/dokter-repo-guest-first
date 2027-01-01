@@ -13,6 +13,7 @@ import { validBranchName, validRepositorySlug } from "@/lib/github/validation";
 import { gh } from "@/lib/github/client";
 import type { GitHubBranch } from "@/lib/github/types";
 import { hasInstalledRepositoryAccess } from "@/lib/github/access";
+import { getGitHubUserAccessToken } from "@/lib/github/session";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { fail, handle } from "@/lib/http/guard";
 
@@ -26,7 +27,6 @@ const schema = z.object({
   sha: z.string().regex(/^[0-9a-f]{40}$/),
   instruction: z.string().trim().min(1).max(8000),
 }).strict();
-const open = (row: { ciphertext: string; iv: string; auth_tag: string }) => decryptApiKey({ ciphertext: row.ciphertext, iv: row.iv, authTag: row.auth_tag });
 const QUOTA_BLOCK_TTL_MS = 24 * 60 * 60_000;
 
 function geminiQuotaBucket(key: string, scope: "project" | "model", model?: string) {
@@ -69,14 +69,12 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
   const parsed = schema.safeParse(body);
   if (!parsed.success) return fail("Invalid request", 400);
   const { model, repo, branch, sha, instruction } = parsed.data;
-  const [saved, github] = await Promise.all([
+  const [saved, token] = await Promise.all([
     db.from("provider_credentials").select("provider,ciphertext,iv,auth_tag").eq("user_id", userId),
-    db.from("github_connections").select("ciphertext,iv,auth_tag").eq("user_id", userId).maybeSingle(),
+    getGitHubUserAccessToken(db, userId),
   ]);
   if (saved.error) throw saved.error;
-  if (github.error) throw github.error;
-  if (!github.data) return fail("Connect GitHub first", 409);
-  const token = open(github.data);
+  if (!token) return fail("Connect GitHub first", 409);
   const keys: Partial<Record<Usable, string>> = {};
   for (const row of saved.data ?? []) if (isUsable(row.provider)) keys[row.provider] = open(row);
 

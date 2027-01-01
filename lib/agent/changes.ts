@@ -2,7 +2,7 @@ import "server-only";
 import { z } from "zod";
 import type { ToolSpec } from "@/lib/ai/providers/types";
 import { gh } from "@/lib/github/client";
-import type { GitHubBlob } from "@/lib/github/types";
+import { parseGitHubBlob } from "@/lib/github/blob";
 import { redact, secretFile, tree, type RepoContext } from "./tools";
 
 export const writable = (path: string) => path.length <= 300 && path.length > 0
@@ -38,14 +38,10 @@ export async function runChange(c: RepoContext, name: string, raw: unknown): Pro
   const file = (await tree(c)).find((f) => f.path === path);
   if (file?.mode === "120000") return "Error: symbolic links cannot be changed";
   if ((file?.size ?? 0) > 100_000) return "Error: file too large to edit";
-  const blob = !staged && file ? await gh<GitHubBlob>(c.token, `/repos/${c.repo}/git/blobs/${file.sha}`) : null;
-  if (blob && (typeof blob.content !== "string" || typeof blob.size !== "number" || blob.encoding !== "base64")) {
-    return "Error: file too large or invalid to edit";
-  }
-  if (blob && blob.size > 100_000) return "Error: file too large or invalid to edit";
-  const blobBytes = blob ? Buffer.from(blob.content, "base64") : null;
-  if (blobBytes && blobBytes.byteLength > 100_000) return "Error: file too large or invalid to edit";
-  const before = staged ? staged.before : blobBytes ? blobBytes.toString("utf8") : null;
+  const blob = !staged && file ? await gh<unknown>(c.token, `/repos/${c.repo}/git/blobs/${file.sha}`) : null;
+  const decoded = blob ? parseGitHubBlob(blob, 100_000) : null;
+  if (decoded && !decoded.ok) return "Error: file too large or invalid to edit";
+  const before = staged ? staged.before : decoded?.ok ? decoded.blob.content : null;
   const current = staged ? staged.after : before;
   if (before && Buffer.byteLength(before, "utf8") > 100_000) return "Error: file too large to edit";
   if (before?.includes("\0")) return "Error: binary file";
