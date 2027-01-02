@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import Link from "next/link";
 import { ChangeReview, type Change, type Proposal } from "@/components/change-review";
@@ -178,6 +178,8 @@ export default function AgentPage() {
   const [showDetails, setShowDetails] = useState(true);
   const [actualModel, setActualModel] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
+  const followLatestRef = useRef(true);
+  const forceLatestScrollRef = useRef(false);
   const sequence = useRef(0);
   const report = useCallback((e: unknown) => setError(e instanceof Error ? e.message : "Request failed"), []);
 
@@ -237,9 +239,22 @@ export default function AgentPage() {
     return () => { stale = true; };
   }, [repo, repos, report]);
 
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages, events, busy]);
+  useLayoutEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return;
+
+    const forceScroll = forceLatestScrollRef.current;
+    if (!forceScroll && !followLatestRef.current) return;
+
+    forceLatestScrollRef.current = false;
+    followLatestRef.current = true;
+
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: forceScroll && !reduceMotion ? "smooth" : "auto",
+    });
+  }, [messages, events.length, busy, showDetails]);
 
   const selectedHead = useMemo(() => branches.find((b) => b.name === branch), [branches, branch]);
   const selectedCatalog = provider === "auto" ? undefined : catalog[provider];
@@ -269,6 +284,9 @@ export default function AgentPage() {
     setEvents([]);
     setActualModel("");
     const userMessage: Message = { id: `user-${++sequence.current}`, role: "user", content: instruction };
+    // A newly submitted message intentionally returns the conversation to its latest position,
+    // even when the user had been reading an older message.
+    forceLatestScrollRef.current = true;
     setMessages((current) => [...current, userMessage]);
     try {
       const context = messages.slice(-6).map((m) => `${m.role === "user" ? "Developer" : "Agent"}: ${m.content.slice(-850)}`).join("\n\n").slice(-5600);
@@ -405,8 +423,8 @@ export default function AgentPage() {
     </section>
 
     <div className="agent-aura-wrap">
-      <section className="agent-workspace flex min-h-[560px] flex-col overflow-hidden rounded-[26px]">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-white/[.025] px-4 py-4 sm:px-6">
+      <section className="agent-workspace flex min-h-0 flex-col overflow-hidden rounded-[26px]">
+        <div className="agent-workspace-header flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-white/[.025] px-4 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <div className="grid size-10 shrink-0 place-items-center rounded-2xl border border-indigo-200/15 bg-gradient-to-br from-indigo-200/15 to-teal-200/10 text-indigo-100"><WandSparkles size={19}/></div>
             <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold text-white">Repository conversation</h2><span className="rounded-full border border-white/10 bg-white/[.04] px-2 py-0.5 text-[10px] text-slate-300">SESSION</span></div><p className="mt-1 max-w-full truncate text-xs text-slate-400">{repo ? `${repo} · ${branch || "Loading branch"}` : "Choose a repository to begin"}</p></div>
@@ -417,7 +435,16 @@ export default function AgentPage() {
           </div>
         </div>
 
-        <div ref={scrollRef} aria-live="polite" className="min-h-[320px] flex-1 space-y-6 overflow-y-auto overscroll-contain p-4 sm:p-6 lg:p-7">
+        <div
+          ref={scrollRef}
+          aria-live="polite"
+          onScroll={(event) => {
+            const container = event.currentTarget;
+            const distanceFromBottom = container.scrollHeight - container.clientHeight - container.scrollTop;
+            followLatestRef.current = distanceFromBottom <= 112;
+          }}
+          className="agent-conversation min-h-0 min-w-0 flex-1 space-y-6 overflow-y-auto overscroll-y-contain p-4 sm:p-6 lg:p-7"
+        >
           {messages.length === 0 && <div className="mx-auto flex max-w-xl flex-col items-center py-12 text-center sm:py-16">
             <div className="grid size-14 place-items-center rounded-[20px] border border-indigo-200/20 bg-gradient-to-br from-indigo-200/15 to-teal-200/10 text-indigo-100 shadow-[0_0_42px_rgba(105,133,255,.12)]"><Sparkles size={23}/></div>
             <h3 className="mt-5 text-lg font-semibold tracking-tight text-white">What should we investigate?</h3>
@@ -439,7 +466,7 @@ export default function AgentPage() {
           {busy && <div className="flex items-center gap-3"><div className="grid size-9 place-items-center rounded-xl border border-indigo-200/20 bg-indigo-200/[.08] text-indigo-100"><Bot size={17}/></div><div><p className="text-xs font-medium text-slate-200">Dokter Repo Agent is working</p><div className="mt-1.5 flex items-center gap-2 text-xs text-slate-400"><LoaderCircle size={14} className="animate-spin"/>Inspecting repository and preparing a response…</div></div></div>}
         </div>
 
-        {events.length > 0 && <div className="border-t border-white/10 bg-black/10 px-4 py-3 sm:px-6">
+        {events.length > 0 && <div className="agent-activity shrink-0 border-t border-white/10 bg-black/10 px-4 py-3 sm:px-6">
           <button type="button" onClick={() => setShowDetails((v) => !v)} aria-expanded={showDetails} className="flex min-h-9 w-full items-center justify-between text-left text-xs font-medium text-slate-200"><span className="flex items-center gap-2"><TerminalSquare size={15} className="text-teal-200"/> AI activity <span className="font-normal text-slate-400">(<Counter value={events.length} /> events · this session)</span></span><ChevronDown size={14} className={`transition-transform ${showDetails ? "rotate-180" : ""}`}/></button>
           {showDetails && <ol className="mt-3 max-h-52 space-y-2.5 overflow-y-auto pr-1">{events.map((event) => <li key={event.id} className="flex min-w-0 items-start gap-2.5 text-xs"><span className="mt-0.5 shrink-0">{event.state === "done" ? <CheckCircle2 size={14} className="text-emerald-200"/> : event.state === "failed" ? <ShieldAlert size={14} className="text-rose-200"/> : event.state === "waiting" ? <Clock3 size={14} className="text-amber-200"/> : <Circle size={14} className="animate-pulse text-indigo-200"/>}</span><span className="min-w-0 break-words text-slate-300">{event.text}</span><span className={`ml-auto shrink-0 text-[10px] uppercase tracking-wide ${event.state === "done" ? "text-emerald-200" : event.state === "failed" ? "text-rose-200" : event.state === "waiting" ? "text-amber-200" : "text-indigo-200"}`}>{event.state === "waiting" ? "Waiting for approval" : event.state}</span></li>)}</ol>}
         </div>}
