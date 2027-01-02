@@ -9,7 +9,7 @@ import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import { Activity, Bot, GitBranch, LayoutDashboard, Menu, PanelLeft, Settings2, X } from "lucide-react";
 
 const links = [
-  { href: "/dashboard", label: "Home", icon: LayoutDashboard },
+  { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
   { href: "/repositories", label: "Repos", icon: GitBranch },
   { href: "/agent", label: "Agent", icon: Bot },
   { href: "/activity", label: "Activity", icon: Activity },
@@ -26,7 +26,7 @@ function Nav({ pathname, id, onPick }: { pathname: string; id: string; onPick?: 
     <nav aria-label="Main navigation" className="mt-4 space-y-1">
       {links.map((item) => {
         const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-        const name = item.label === "Home" ? "Overview" : item.label;
+        const name = item.label;
         return (
           <Link key={item.href} href={item.href} onClick={onPick} data-tip={name} aria-label={name} aria-current={active ? "page" : undefined} className={`nav-link relative flex items-center gap-3 rounded-xl px-3 py-3 text-xs transition ${active ? "text-white" : "text-white/60 hover:bg-white/[.045] hover:text-white"}`}>
             {active && <motion.span layoutId={id} className="absolute inset-0 -z-10 rounded-xl nav-active" transition={spring} />}
@@ -161,7 +161,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex min-w-0 items-center gap-3">
             <button ref={menu} type="button" onClick={() => setOpen(true)} aria-label="Open navigation" aria-expanded={open} aria-controls="drawer" className="topbar-icon lg:hidden"><Menu size={18} /></button>
             <div className="min-w-0">
-              <p className="mt-1 truncate text-sm font-semibold">{title === "Home" ? "Overview" : title}</p>
+              <p className="mt-1 truncate text-sm font-semibold">{title}</p>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">

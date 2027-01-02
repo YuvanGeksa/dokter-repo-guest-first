@@ -17,6 +17,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { Counter } from "@/components/widgets";
+import { PageHeading } from "@/components/page-heading";
 
 type Repository = {
   name: string;
@@ -470,25 +471,23 @@ export default function ActivityPage() {
     <MotionConfig reducedMotion="user">
       <div className="mx-auto max-w-6xl space-y-5 pb-6 sm:space-y-6">
         <header className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex min-w-0 items-start gap-3">
-            <div className="glass grid size-11 shrink-0 place-items-center rounded-xl text-indigo-100" aria-hidden="true">
-              <Activity size={19} strokeWidth={1.8} />
-            </div>
-            <div className="min-w-0">
-              <p className="eyebrow">GITHUB CONTRIBUTIONS · LAST 12 WEEKS</p>
-              <h1 className="page-title mt-1 break-words">Your GitHub Wrapped</h1>
-              <p className="muted mt-1.5 text-sm">A snapshot of weekly commits across your connected repositories.</p>
-              {state.kind === "ready" && (
-                <p className="mt-2 flex items-center gap-1.5 text-xs text-white/65">
-                  <Github size={13} aria-hidden="true" /> <span className="font-medium text-white/85">@{state.snapshot.login}</span>
-                  <span className="text-white/25">·</span>
-                  <span>{state.snapshot.repositories.length} connected {state.snapshot.repositories.length === 1 ? "repository" : "repositories"}</span>
-                </p>
-              )}
-              {state.kind === "empty" && (
-                <p className="mt-2 flex items-center gap-1.5 text-xs text-white/65"><Github size={13} aria-hidden="true" /> @{state.login}</p>
-              )}
-            </div>
+          <div className="min-w-0 space-y-2">
+            <PageHeading
+              icon={Activity}
+              eyebrow="GITHUB CONTRIBUTIONS · LAST 12 WEEKS"
+              title="Your GitHub Wrapped"
+              description="A snapshot of weekly commits across your connected repositories."
+            />
+            {state.kind === "ready" && (
+              <p className="ml-[3.75rem] flex items-center gap-1.5 text-xs text-white/65">
+                <Github size={13} aria-hidden="true" /> <span className="font-medium text-white/85">@{state.snapshot.login}</span>
+                <span className="text-white/25">·</span>
+                <span><Counter value={state.snapshot.repositories.length} /> connected {state.snapshot.repositories.length === 1 ? "repository" : "repositories"}</span>
+              </p>
+            )}
+            {state.kind === "empty" && (
+              <p className="ml-[3.75rem] flex items-center gap-1.5 text-xs text-white/65"><Github size={13} aria-hidden="true" /> @{state.login}</p>
+            )}
           </div>
           <button type="button" className="secondary-button shrink-0" onClick={refresh} disabled={isLoading}>
             <RefreshCw size={14} className={isLoading ? "animate-spin" : ""} aria-hidden="true" />

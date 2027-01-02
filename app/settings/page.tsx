@@ -1,7 +1,8 @@
 import { AppearanceSettings } from "@/components/appearance-settings";
 import Link from "next/link";
 import { ProviderKeyForm } from "@/components/provider-key-form";
-import { Github, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
+import { Github, LockKeyhole, ShieldCheck, UserRound, Settings2 } from "lucide-react";
+import { PageHeading } from "@/components/page-heading";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
@@ -28,7 +29,7 @@ export default async function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      <div><p className="eyebrow">PREFERENCES</p><h1 className="page-title mt-2">Settings</h1><p className="mt-2 text-sm muted">Your workspace, GitHub access, and AI provider preferences.</p></div>
+      <PageHeading icon={Settings2} eyebrow="PREFERENCES" title="Settings" description="Your workspace, GitHub access, and AI provider preferences." />
 
       <AppearanceSettings />
 

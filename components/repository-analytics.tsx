@@ -147,10 +147,10 @@ export function RepositoryKpis({
   </section>;
 }
 
-const CHART_WIDTH = 96;
-const CHART_HEIGHT = 34;
-const CHART_PADDING = 3;
-const TOOLTIP_WIDTH = 136;
+const CHART_WIDTH = 180;
+const CHART_HEIGHT = 58;
+const CHART_PADDING = 6;
+const TOOLTIP_WIDTH = 144;
 
 type ChartPoint = { x: number; y: number };
 
@@ -257,9 +257,9 @@ const RepositorySparkline = memo(function RepositorySparkline({
     return () => document.removeEventListener("pointerdown", dismissOutside, true);
   }, [pinned]);
 
-  if (loading) return <span className="muted w-[96px] shrink-0 text-right text-[10px]">Loading activity…</span>;
-  if (!activity || activity.length < 2) return <span className="muted w-[96px] shrink-0 text-right text-[10px]">Activity unavailable</span>;
-  if (activity.every((week) => week.total === 0)) return <span className="muted w-[96px] shrink-0 text-right text-[10px]">No recent activity</span>;
+  if (loading) return <span className="repo-sparkline-state" role="status">Loading weekly statistics…</span>;
+  if (!activity || activity.length < 2) return <span className="repo-sparkline-state" role="status">Weekly activity unavailable</span>;
+  if (activity.every((week) => week.total === 0)) return <span className="repo-sparkline-state" role="status">No commits reported in this window</span>;
 
   const selected = activeIndex === null ? null : activity[activeIndex];
   const selectedLabel = selected ? `Week of ${formatWeek(selected.week)}: ${selected.total} commits` : "";
@@ -269,7 +269,7 @@ const RepositorySparkline = memo(function RepositorySparkline({
       role="group"
       tabIndex={0}
       aria-label="Repository commits per week over the last 12 weeks. Use left and right arrow keys to inspect values."
-      className="relative flex h-9 w-[96px] shrink-0 touch-pan-y items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)]"
+      className="repo-sparkline-hitarea relative flex h-[62px] w-full min-w-0 touch-pan-y items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)]"
       onPointerDown={(event) => {
         event.stopPropagation();
         const next = nearestPoint(event.clientX);
@@ -310,7 +310,7 @@ const RepositorySparkline = memo(function RepositorySparkline({
       onBlur={() => { if (!pinned) setActiveIndex(null); }}
       title={selectedLabel || "Weekly GitHub commit activity"}
     >
-      <svg ref={chartRef} aria-hidden="true" viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`} width={CHART_WIDTH} height={CHART_HEIGHT} className="overflow-visible">
+      <svg ref={chartRef} aria-hidden="true" viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`} preserveAspectRatio="none" width="100%" height={CHART_HEIGHT} className="overflow-visible">
         <defs>
           <linearGradient id={`${id}-stroke`} x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stopColor="var(--accent-blue)" stopOpacity=".58" />
@@ -323,6 +323,7 @@ const RepositorySparkline = memo(function RepositorySparkline({
         </defs>
         <path d={fillPath} fill={`url(#${id}-fill)`} />
         <path d={linePath} fill="none" stroke={`url(#${id}-stroke)`} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        {points.length > 0 && <circle cx={points[points.length - 1].x} cy={points[points.length - 1].y} r="2.2" fill="#e0e7ff" stroke="var(--surface, #10131b)" strokeWidth="1.1" />}
         {activeIndex !== null && points[activeIndex] && <>
           <line x1={points[activeIndex].x} x2={points[activeIndex].x} y1="2" y2={CHART_HEIGHT - 2} stroke="var(--accent-blue)" strokeOpacity=".35" strokeDasharray="2 2" />
           <circle cx={points[activeIndex].x} cy={points[activeIndex].y} r="3.1" fill="var(--accent-blue)" stroke="var(--surface, #10131b)" strokeWidth="1.4" />

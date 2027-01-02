@@ -76,15 +76,7 @@ export const POST = handle("agent", 10, async (body, { userId, db }) => {
   if (saved.error) throw saved.error;
   if (!token) return fail("Connect GitHub first", 409);
   const keys: Partial<Record<Usable, string>> = {};
-  for (const row of saved.data ?? []) {
-    if (isUsable(row.provider)) {
-      keys[row.provider] = decryptApiKey({
-        ciphertext: row.ciphertext,
-        iv: row.iv,
-        authTag: row.auth_tag,
-      });
-    }
-  }
+  for (const row of saved.data ?? []) if (isUsable(row.provider)) keys[row.provider] = open(row);
 
   const [provider, ...rest] = model.split(":");
   let id = rest.join(":");

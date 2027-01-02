@@ -5,6 +5,8 @@ import type { FormEvent, ReactNode } from "react";
 import Link from "next/link";
 import { ChangeReview, type Change, type Proposal } from "@/components/change-review";
 import { AgentWorkspacePanels } from "@/components/agent-workspace-panels";
+import { PageHeading } from "@/components/page-heading";
+import { Counter } from "@/components/widgets";
 import { readAgentEventStream } from "@/lib/agent/stream";
 import {
   ArrowUpRight, Bot, CheckCircle2, ChevronDown, Circle, Clock3,
@@ -350,15 +352,16 @@ export default function AgentPage() {
 
   return <div className="agent-page mx-auto flex w-full min-w-0 max-w-[1440px] flex-col gap-5">
     <div className="flex flex-wrap items-end justify-between gap-3">
-      <div className="min-w-0">
-        <p className="eyebrow tracking-[.18em]">REPOSITORY ENGINEER WORKSPACE</p>
-        <h1 className="mt-2 text-[28px] font-semibold tracking-[-.035em] text-white sm:text-[32px]">AI Agent</h1>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-300">Read repository files, trace bugs, and create, edit, overwrite, or delete files through a reviewable change proposal.</p>
-      </div>
+      <PageHeading
+        icon={Bot}
+        eyebrow="REPOSITORY ENGINEER WORKSPACE"
+        title="AI Agent"
+        description="Read repository files, trace bugs, and create, edit, overwrite, or delete files through a reviewable change proposal."
+      />
       <button type="button" onClick={newConversation} disabled={busy || messages.length === 0} className="secondary-button disabled:opacity-40"><Plus size={15}/> New chat</button>
     </div>
 
-    <section className="glass-panel rounded-[22px] border border-white/10 p-4 shadow-[0_20px_60px_rgba(0,0,0,.18)] sm:p-5">
+    <section className="glass-panel rounded-[22px] p-4 sm:p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div><h2 className="text-sm font-semibold text-white">Workspace configuration</h2><p className="mt-1 text-xs text-slate-400">Choose a repository context and an AI route.</p></div>
         <span className="inline-flex items-center gap-2 rounded-full border border-emerald-300/15 bg-emerald-300/[.06] px-3 py-1.5 text-xs text-emerald-100"><span className="guest-dot"/>{providerStatus}</span>
@@ -402,7 +405,7 @@ export default function AgentPage() {
     </section>
 
     <div className="agent-aura-wrap">
-      <section className="agent-workspace flex min-h-[560px] flex-col overflow-hidden rounded-[26px] border border-white/[.13] bg-[#101522]/95 shadow-[0_26px_90px_rgba(0,0,0,.38)]">
+      <section className="agent-workspace flex min-h-[560px] flex-col overflow-hidden rounded-[26px]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-white/[.025] px-4 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <div className="grid size-10 shrink-0 place-items-center rounded-2xl border border-indigo-200/15 bg-gradient-to-br from-indigo-200/15 to-teal-200/10 text-indigo-100"><WandSparkles size={19}/></div>
@@ -437,13 +440,13 @@ export default function AgentPage() {
         </div>
 
         {events.length > 0 && <div className="border-t border-white/10 bg-black/10 px-4 py-3 sm:px-6">
-          <button type="button" onClick={() => setShowDetails((v) => !v)} aria-expanded={showDetails} className="flex min-h-9 w-full items-center justify-between text-left text-xs font-medium text-slate-200"><span className="flex items-center gap-2"><TerminalSquare size={15} className="text-teal-200"/> AI activity <span className="font-normal text-slate-400">({events.length} events · this session)</span></span><ChevronDown size={14} className={`transition-transform ${showDetails ? "rotate-180" : ""}`}/></button>
+          <button type="button" onClick={() => setShowDetails((v) => !v)} aria-expanded={showDetails} className="flex min-h-9 w-full items-center justify-between text-left text-xs font-medium text-slate-200"><span className="flex items-center gap-2"><TerminalSquare size={15} className="text-teal-200"/> AI activity <span className="font-normal text-slate-400">(<Counter value={events.length} /> events · this session)</span></span><ChevronDown size={14} className={`transition-transform ${showDetails ? "rotate-180" : ""}`}/></button>
           {showDetails && <ol className="mt-3 max-h-52 space-y-2.5 overflow-y-auto pr-1">{events.map((event) => <li key={event.id} className="flex min-w-0 items-start gap-2.5 text-xs"><span className="mt-0.5 shrink-0">{event.state === "done" ? <CheckCircle2 size={14} className="text-emerald-200"/> : event.state === "failed" ? <ShieldAlert size={14} className="text-rose-200"/> : event.state === "waiting" ? <Clock3 size={14} className="text-amber-200"/> : <Circle size={14} className="animate-pulse text-indigo-200"/>}</span><span className="min-w-0 break-words text-slate-300">{event.text}</span><span className={`ml-auto shrink-0 text-[10px] uppercase tracking-wide ${event.state === "done" ? "text-emerald-200" : event.state === "failed" ? "text-rose-200" : event.state === "waiting" ? "text-amber-200" : "text-indigo-200"}`}>{event.state === "waiting" ? "Waiting for approval" : event.state}</span></li>)}</ol>}
         </div>}
 
-        <form onSubmit={send} className="border-t border-white/10 bg-[#0c1220]/70 p-3 sm:p-4">
+        <form onSubmit={send} className="agent-composer border-t border-white/10 p-3 sm:p-4">
           {error && <p role="alert" className="mb-2 rounded-lg border border-rose-200/15 bg-rose-200/[.05] px-3 py-2 text-xs text-rose-100">{error}</p>}
-          <div className="flex items-end gap-2 rounded-2xl border border-indigo-100/15 bg-[#171f31] p-2 shadow-[inset_0_1px_0_rgba(255,255,255,.06)] focus-within:border-indigo-200/35">
+          <div className="agent-composer-field flex items-end gap-2 rounded-2xl border border-indigo-100/15 p-2 shadow-[inset_0_1px_0_rgba(255,255,255,.06)] focus-within:border-indigo-200/35">
             <textarea aria-label="Message to AI Agent" rows={2} maxLength={8000} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} disabled={!repo || !selectedHead || busy} placeholder={repo ? "Ask about architecture, debugging, or code review…" : "Choose a repository first…"} className="max-h-48 min-h-14 min-w-0 flex-1 resize-y bg-transparent px-2 py-2.5 text-[15px] leading-6 text-white outline-none placeholder:text-slate-500 disabled:opacity-50"/>
             <button type="submit" disabled={!repo || !selectedHead || !draft.trim() || busy} aria-label="Send message" className="primary-button !min-h-11 !rounded-xl !px-3.5 disabled:opacity-40"><Send size={16}/></button>
           </div>

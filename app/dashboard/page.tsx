@@ -9,12 +9,14 @@ import {
   TerminalSquare,
   UserRound,
   Github,
+  LayoutDashboard,
 } from "lucide-react";
 import { Counter, RepoCount, Sparkline } from "@/components/widgets";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import Link from "next/link";
 import { DashboardRepositories } from "@/components/dashboard-repositories";
+import { PageHeading } from "@/components/page-heading";
 
 const stats = [
   {
@@ -95,15 +97,12 @@ export default async function DashboardPage() {
   return (
     <div className="space-y-6 sm:space-y-7">
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="eyebrow">OVERVIEW</p>
-          <h1 className="page-title mt-2">
-            Your codebase, in focus.
-          </h1>
-          <p className="mt-2 max-w-xl text-sm muted">
-            Repository workspace, investigation entry point, and a clear view of what is ready to configure.
-          </p>
-        </div>
+        <PageHeading
+          icon={LayoutDashboard}
+          eyebrow="OVERVIEW"
+          title="Your codebase, in focus."
+          description="Repository workspace, investigation entry point, and a clear view of what is ready to configure."
+        />
 
         <Link href={githubConnected && providerConfigured ? "/agent" : githubConnected ? "/settings" : "/repositories"} className="primary-button">
           <Sparkles size={16} />

@@ -1,11 +1,13 @@
 "use client";
 import { motion, MotionConfig } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
+import { GitBranch, LockKeyhole, Globe } from "lucide-react";
 import {
   RepositoryActivitySparkline,
   RepositoryKpis,
   type RepositoryActivityWeek,
 } from "@/components/repository-analytics";
+import { PageHeading } from "@/components/page-heading";
 import { snapshotAccountRepositories } from "@/lib/github/repository-activity";
 
 type Repo = { name: string; private: boolean; branch: string; description: string | null; language: string | null; pushedAt: string | null };
@@ -148,10 +150,12 @@ export default function RepositoriesPage() {
   const shown = account?.repos.filter((r) => r.name.toLowerCase().includes(query.trim().toLowerCase())) ?? [];
 
   return <div className="max-w-4xl space-y-4">
-    <div>
-      <h1 className="page-title break-words">{repo || "Repositories"}</h1>
-      {account && !repo && <p className="muted text-xs">{account.login}, <span className="tabular-nums">{account.repos.length}</span> repositories{account.truncated && " (first 100 per installation)"}</p>}
-    </div>
+    <PageHeading
+      icon={GitBranch}
+      eyebrow={repo ? "REPOSITORY EXPLORER" : "GITHUB WORKSPACE"}
+      title={repo || "Repositories"}
+      description={repo ? meta?.description : account ? `${account.login} · ${account.repos.length} repositories${account.truncated ? " (first 100 per installation)" : ""}` : "Connect GitHub to browse repositories authorized for this workspace."}
+    />
     <div className="flex flex-wrap gap-2">
       {repo && <button className="secondary-button" onClick={() => { latest.current++; setBusy(false); setError(""); openRepo(""); }}>All repositories</button>}
       {!repo && <a className={account ? "secondary-button" : "primary-button"} href="/api/github/connect">{account ? "Reconnect GitHub" : "Connect GitHub"}</a>}
@@ -194,20 +198,40 @@ export default function RepositoriesPage() {
         alreadyAnimated={kpiAnimationHasRun.current}
         onAnimationStart={() => { kpiAnimationHasRun.current = true; }}
       />
-      <ul className="border-t border-[var(--edge)]">
-        {shown.map((r) => <li key={r.name}>
-          <div className="row !flex !min-h-[60px] !items-center !justify-between !gap-3 !py-2.5 transition-colors hover:bg-[var(--raised)]">
-            <button type="button" className="min-w-0 flex-1 self-stretch rounded-md text-left outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)]" onClick={() => openRepo(r.name)}>
-              <span className="block break-words text-[15px] font-medium">{r.name}</span>
-              {r.description && <span className="muted line-clamp-1 text-[13px]">{r.description}</span>}
-              <span className="muted mt-1 flex flex-wrap gap-x-4 text-xs">
-                <span>{r.private ? "Private" : "Public"}</span>{r.language && <span>{r.language}</span>}<span className="font-mono">{r.branch}</span>
+      {activityWarnings.length > 0 && (
+        <div role="status" className="glass-soft rounded-xl px-3 py-2.5 text-xs leading-5 text-amber-100/85">
+          <p className="font-medium">Some weekly commit activity is unavailable.</p>
+          <p className="mt-1 text-amber-100/65">Repository details remain available; missing statistics are not counted as zero.</p>
+          <ul className="mt-2 space-y-1">
+            {activityWarnings.slice(0, 3).map((warning) => <li key={warning} className="break-words">{warning}</li>)}
+          </ul>
+        </div>
+      )}
+      <MotionConfig reducedMotion="user">
+      <ul className="repo-list">
+        {shown.map((r, index) => <motion.li key={r.name} initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.24, delay: Math.min(index * 0.025, 0.16) }}>
+          <article className="repo-card glass-panel group">
+            <button type="button" className="repo-card-main" onClick={() => openRepo(r.name)} aria-label={`Open ${r.name}`}>
+              <span className="repo-icon-tile glass-soft" aria-hidden="true"><GitBranch size={17} /></span>
+              <span className="repo-card-copy">
+                <span className="repo-card-name">{r.name}</span>
+                {r.description && <span className="repo-card-description">{r.description}</span>}
+                <span className="repo-meta-list">
+                  <span className="repo-meta-chip"><span aria-hidden="true">{r.private ? <LockKeyhole size={11} /> : <Globe size={11} />}</span>{r.private ? "Private" : "Public"}</span>
+                  {r.language && <span className="repo-meta-chip">{r.language}</span>}
+                  <span className="repo-meta-chip repo-branch-chip"><GitBranch size={11} aria-hidden="true" />Default · {r.branch}</span>
+                </span>
               </span>
             </button>
-            <RepositoryActivitySparkline activity={activity[r.name]} loading={activityLoading && !activity[r.name]} />
-          </div>
-        </li>)}
+            <div className="repo-analytics-capsule glass-soft" role="group" aria-label={`Weekly commit activity for ${r.name}`}>
+              <div className="repo-analytics-heading"><span>COMMIT ACTIVITY</span><span>12 WEEKS</span></div>
+              <RepositoryActivitySparkline activity={activity[r.name]} loading={activityLoading && !activity[r.name]} />
+              <div className="repo-analytics-range"><span>Older</span><span>Recent</span></div>
+            </div>
+          </article>
+        </motion.li>)}
       </ul>
+      </MotionConfig>
       {shown.length === 0 && <p className="muted">{query
         ? "No repository matches that name."
         : account.installationCount === 0
